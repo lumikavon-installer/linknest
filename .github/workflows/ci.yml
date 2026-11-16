@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-and-cli:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - run: npm ci
+      - run: npm run version:check
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --manifest-path cli/Cargo.toml --locked
+      - run: npm run build:cli
+      - run: python scripts/verify-cli.py cli/target/release/linknest-cli
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-2022, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            cli
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:cli -- --debug
+      - run: python scripts/verify-cli.py cli/target/debug/linknest-cli
+        if: runner.os != 'Windows'
+      - run: cargo test --manifest-path=src-tauri/Cargo.toml --locked --lib
+      - run: cargo test --manifest-path=vendor/ai-config-sync/Cargo.toml --locked --target-dir=src-tauri/target

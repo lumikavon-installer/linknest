@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run version:check
+      - run: npm test
+      - run: npm run build
+
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-2022, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            cli
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+      - run: npm ci
+      - run: npm run version:check
+      - run: npm run build
+      - run: npm run build:cli -- --debug
+      - run: python scripts/verify-cli.py cli/target/debug/linknest-cli
+        if: runner.os != 'Windows'
+      - run: cargo test --manifest-path=src-tauri/Cargo.toml --locked --lib
+      - run: cargo test --manifest-path=vendor/ai-config-sync/Cargo.toml --locked --target-dir=src-tauri/target
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: LinkNest v__VERSION__
+          releaseBody: |
+            支持 Ctrl+P 快速搜索打开、水平设置标签页、偏好同步状态与自动注册，以及通过本地 Unix socket 管理应用的 linknest-cli。
+            CLI 随桌面安装包附带，也可下载对应平台的独立程序。
+          generateReleaseNotes: true
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: false
+          args: -- --locked
+      - name: Save installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linknest-${{ matrix.platform }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/macos/*.tar.gz
+            cli/target/release/linknest-cli
+            cli/target/release/linknest-cli.exe
+          if-no-files-found: error
+      - name: Prepare standalone CLI asset
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          triple="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp cli/target/release/linknest-cli.exe "release-assets/linknest-cli-$triple.exe"
+          else
+            cp cli/target/release/linknest-cli "release-assets/linknest-cli-$triple"
+          fi
+      - name: Publish standalone CLI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber

@@ -1,0 +1,41 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Local main window: navigation data, user-selected backup files and HTTP(S) links only.",
+  "windows": ["main"],
+  "local": true,
+  "platforms": ["windows", "macOS", "linux"],
+  "permissions": [
+    "core:default",
+    "core:event:allow-listen",
+    "core:window:allow-close",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-set-focus",
+    "core:window:allow-start-dragging",
+    "core:window:allow-destroy",
+    "allow-load-data",
+    "allow-config-sync",
+    "allow-save-data",
+    "allow-data-location",
+    "allow-storage-warning",
+    "allow-set-autostart",
+    "allow-set-toggle-shortcut",
+    "allow-set-toggle-shortcut-paused",
+    "allow-quit-app",
+    "allow-toggle-devtools",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "fs:allow-stat",
+    "fs:allow-read-text-file",
+    "fs:allow-write-text-file",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://*" }, { "url": "http://*" }]
+    }
+  ]
+}

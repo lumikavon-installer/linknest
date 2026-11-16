@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-storage-warning"
+description = "Enables the storage_warning command without any pre-configured scope."
+commands.allow = ["storage_warning"]
+
+[[permission]]
+identifier = "deny-storage-warning"
+description = "Denies the storage_warning command without any pre-configured scope."
+commands.deny = ["storage_warning"]

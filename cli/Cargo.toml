@@ -1,0 +1,22 @@
+[package]
+name = "linknest-cli"
+version = "1.1.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Command-line client for the running LinkNest desktop application"
+
+[[bin]]
+name = "linknest-cli"
+path = "../src-tauri/src/bin/linknest-cli.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
