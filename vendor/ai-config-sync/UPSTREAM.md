@@ -15,3 +15,6 @@ All registration, encryption, scheduling, callback and merge behavior is upstrea
 LinkNest's local CLI also reuses the Windows private-directory creator and ACL
 validator through two small public helpers. Existing shared directories are
 rejected without changing their permissions; a Windows test checks this boundary.
+On Unix, long callback paths fall back to a private directory under canonical
+`/tmp` when the system temporary directory is also too long (macOS runners).
+Tests canonicalize temporary directories before checking the no-symlink policy.

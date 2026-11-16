@@ -167,6 +167,15 @@ pub(crate) fn bind(directory: &Path) -> Result<(Listener, SocketGuard)> {
         let temp = std::env::temp_dir();
         let temp = temp.canonicalize().unwrap_or(temp);
         let short = temp.join(format!("acs-{}", &key[..16]));
+        #[cfg(unix)]
+        let short = if short.join(&name).as_os_str().as_encoded_bytes().len() > 100 {
+            let root = PathBuf::from("/tmp")
+                .canonicalize()
+                .map_err(|_| err("SYNC_CONFIG"))?;
+            root.join(format!("acs-{}", &key[..16]))
+        } else {
+            short
+        };
         platform::private_dir(&short)?;
         short.join(name)
     };

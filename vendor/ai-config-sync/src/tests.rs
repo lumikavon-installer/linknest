@@ -20,9 +20,12 @@ impl ConfigAdapter for Preferences {
 #[test]
 fn startup_retries_and_updates_registration_without_resetting_choices() {
     let manager_dir = tempfile::tempdir().unwrap();
-    platform::private_dir(manager_dir.path()).unwrap();
-    let (listener, guard) = transport::bind(manager_dir.path()).unwrap();
-    let token = manager_dir.path().join("agent.token");
+    let manager_path = manager_dir.path().to_owned();
+    #[cfg(unix)]
+    let manager_path = manager_path.canonicalize().unwrap();
+    platform::private_dir(&manager_path).unwrap();
+    let (listener, guard) = transport::bind(&manager_path).unwrap();
+    let token = manager_path.join("agent.token");
     platform::open_private(&token)
         .unwrap()
         .write_all("a".repeat(64).as_bytes())
@@ -80,13 +83,16 @@ fn startup_retries_and_updates_registration_without_resetting_choices() {
         }
     });
     let application_dir = tempfile::tempdir().unwrap();
+    let application_path = application_dir.path().to_owned();
+    #[cfg(unix)]
+    let application_path = application_path.canonicalize().unwrap();
     let handle = start_at(
         SyncOptions {
             app_id: "linknest".into(),
             app_name: "LinkNest".into(),
             config_id: "preferences".into(),
             label: "偏好设置".into(),
-            state_dir: application_dir.path().to_owned(),
+            state_dir: application_path,
         },
         Arc::new(Preferences),
         Some(paths.clone()),
@@ -113,4 +119,20 @@ fn startup_retries_and_updates_registration_without_resetting_choices() {
     drop(handle);
     stopped.store(true, Ordering::Release);
     server.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn callback_uses_a_short_path_for_deep_application_directories() {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("x".repeat(100));
+    platform::private_dir(&directory).unwrap();
+    let (listener, socket) = transport::bind(&directory).unwrap();
+    assert!(socket.path.as_os_str().as_encoded_bytes().len() <= 100);
+    drop(listener);
+    drop(socket);
 }

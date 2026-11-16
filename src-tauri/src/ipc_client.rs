@@ -100,7 +100,12 @@ pub fn endpoint(explicit: Option<&Path>) -> Result<PathBuf, String> {
 #[cfg(windows)]
 fn default_endpoint() -> Result<PathBuf, String> {
     env::var_os("LOCALAPPDATA")
-        .map(|path| PathBuf::from(path).join("LinkNest").join("linknest.sock"))
+        .map(|path| {
+            PathBuf::from(path)
+                .join("LinkNest")
+                .join("ipc")
+                .join("linknest.sock")
+        })
         .ok_or_else(|| "LOCALAPPDATA is unavailable; set LINKNEST_SOCKET".into())
 }
 

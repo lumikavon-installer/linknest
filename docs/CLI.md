@@ -30,15 +30,15 @@ linknest-cli status
 
 | 系统 | 路径 |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\LinkNest\linknest.sock` |
+| Windows | `%LOCALAPPDATA%\LinkNest\ipc\linknest.sock` |
 | Unix | `$XDG_RUNTIME_DIR/linknest/linknest.sock`，运行目录变量有效且路径足够短时优先使用 |
 | Unix 回退 | 系统临时目录中的 `ln-<有效 uid>/linknest.sock`；临时目录路径过长时使用 `/tmp/ln-<uid>/linknest.sock` |
 
 应用启动前设置 `LINKNEST_SOCKET` 可改变服务端地址。CLI 按 `--socket PATH`、`LINKNEST_SOCKET`、默认路径的顺序选择地址。路径必须为绝对路径，Windows/Linux 不超过 107 字节，macOS 不超过 103 字节。不会截断长路径；路径过长时请设置较短地址。
 
 ```powershell
-$env:LINKNEST_SOCKET = "$env:LOCALAPPDATA\LinkNest\linknest.sock"
-linknest-cli --socket "$env:LOCALAPPDATA\LinkNest\linknest.sock" status
+$env:LINKNEST_SOCKET = "$env:LOCALAPPDATA\LinkNest\ipc\linknest.sock"
+linknest-cli --socket "$env:LOCALAPPDATA\LinkNest\ipc\linknest.sock" status
 ```
 
 Unix socket 的父目录必须由当前有效 uid 持有，权限为 `0700`，socket 权限为 `0600`。服务端创建目录时使用 `0700`；已有目录权限不正确时返回错误，请使用独立的私有目录。`socket path` 只解析路径，不创建目录。
