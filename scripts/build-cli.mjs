@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,7 +27,19 @@ const targetDirectory = resolve(root, process.env.CARGO_TARGET_DIR || "cli/targe
 const suffix = target.includes("windows") ? ".exe" : "";
 const binary = join(targetDirectory, ...(target !== host ? [target] : []), debug ? "debug" : "release", `linknest-cli${suffix}`);
 const binaries = join(root, "src-tauri", "binaries");
-mkdirSync(binaries, { recursive: true });
-const destination = join(binaries, `linknest-cli-${target}${suffix}`);
+const resources = join(root, "src-tauri", "resources");
+const destination = target.includes("windows")
+  ? join(resources, "linknest-cli.bin")
+  : join(binaries, `linknest-cli-${target}${suffix}`);
+mkdirSync(dirname(destination), { recursive: true });
 copyFileSync(binary, destination);
+const linuxBundleBinary = resolve(root, "src-tauri/target/release/linknest-cli");
+if (target.includes("windows")) {
+  rmSync(join(binaries, `linknest-cli-${target}${suffix}`), { force: true });
+  rmSync(resolve(root, "src-tauri/resources/linknest-cli.exe"), { force: true });
+  rmSync(`${linuxBundleBinary}.exe`, { force: true });
+} else if (target.includes("linux")) {
+  mkdirSync(dirname(linuxBundleBinary), { recursive: true });
+  copyFileSync(binary, linuxBundleBinary);
+}
 console.log(`CLI ready: ${destination}`);

@@ -641,7 +641,7 @@ fn window_action(app: &AppHandle, method: &str) -> ApiResult {
                     "window.show" => crate::show_main_window(&handle),
                     "window.toggle" => crate::toggle_main_window(&handle),
                     _ => {
-                        if let Err(error) = window.hide() {
+                        if let Err(error) = crate::window_state::hide(&handle) {
                             let _ = tx.send(Err(error.to_string()));
                             return;
                         }
@@ -685,13 +685,16 @@ fn sync_action(
     params: &Value,
     requests: &Arc<SyncRequests>,
 ) -> ApiResult {
-    if !matches!(action, "status" | "run" | "enable" | "auto" | "reconnect") {
+    if !matches!(
+        action,
+        "status" | "run" | "enable" | "navigation-enable" | "auto" | "reconnect"
+    ) {
         return Err(ApiError::new(
             "unknown_method",
             format!("Unknown sync action: {action}"),
         ));
     }
-    let enabled = if matches!(action, "enable" | "auto") {
+    let enabled = if matches!(action, "enable" | "navigation-enable" | "auto") {
         Some(
             params
                 .get("enabled")

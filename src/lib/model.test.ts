@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialData } from './seed';
+import { createExampleData } from '../test/fixtures';
 import { createId, mergeAppData, normalizeUrl, parseAppData, removeCategory, removeGroup, reorderItems, searchWebsites } from './model';
 
 describe('website URL validation', () => {
@@ -16,8 +17,13 @@ describe('website URL validation', () => {
 });
 
 describe('backup schema and referential integrity', () => {
+  it('starts with an empty, valid navigation tree and default settings', () => {
+    const initial = createInitialData();
+    expect(initial).toMatchObject({ schemaVersion: 1, categories: [], groups: [], websites: [], settings: { theme: 'light', view: 'grid', toggleShortcut: 'Alt+Shift+B' } });
+    expect(parseAppData(initial)).toEqual(initial);
+  });
   it('defaults native startup flags for backups created before they existed', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     const settings: Record<string, unknown> = { ...data.settings };
     delete settings.autoStart;
     delete settings.silentStart;
@@ -30,44 +36,45 @@ describe('backup schema and referential integrity', () => {
     });
   });
   it('migrates the legacy devtools shortcut to the window toggle binding', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     const settings: Record<string, unknown> = { ...data.settings, devtoolsShortcut: 'Ctrl+Shift+D' };
     delete settings.toggleShortcut;
     const result = parseAppData({ ...data, settings });
     expect(result.settings.toggleShortcut).toBe('Ctrl+Shift+D');
   });
   it('accepts the complete starter navigation and strips unexpected fields', () => {
-    const seed = createInitialData();
+    const seed = createExampleData();
     const input = { ...seed, externalScript: 'bad', categories: seed.categories.map(item => ({ ...item, unsafe: true })) };
     const result = parseAppData(input);
     expect(result.categories).toHaveLength(6);
-    expect(result.websites.length).toBeGreaterThan(30);
+    expect(result.groups).toHaveLength(16);
+    expect(result.websites).toHaveLength(43);
     expect(result).not.toHaveProperty('externalScript');
     expect(result.categories[0]).not.toHaveProperty('unsafe');
   });
   it('rejects unsupported versions without migrating or guessing', () => {
-    expect(() => parseAppData({ ...createInitialData(), schemaVersion: 2 })).toThrow('版本');
+    expect(() => parseAppData({ ...createExampleData(), schemaVersion: 2 })).toThrow('版本');
   });
   it('rejects globally duplicated IDs, including collisions across entity types', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     data.websites[0].id = data.categories[0].id;
     expect(() => parseAppData(data)).toThrow('重复 ID');
   });
   it('rejects both kinds of orphan references', () => {
-    const badGroup = createInitialData();
+    const badGroup = createExampleData();
     badGroup.groups[0].categoryId = 'missing';
     expect(() => parseAppData(badGroup)).toThrow('不存在的分类');
-    const badWebsite = createInitialData();
+    const badWebsite = createExampleData();
     badWebsite.websites[0].groupId = 'missing';
     expect(() => parseAppData(badWebsite)).toThrow('不存在的分组');
   });
   it('rejects unsafe imported URLs instead of merely trusting the file extension', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     data.websites[0].url = 'javascript:alert(1)';
     expect(() => parseAppData(data)).toThrow();
   });
   it('rejects impossible calendar dates and unsafe visit counters', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     data.categories[0].createdAt = '2025-02-30T00:00:00Z';
     expect(() => parseAppData(data)).toThrow('时间值');
     data.categories[0].createdAt = '2024-02-29T00:00:00Z';
@@ -75,7 +82,7 @@ describe('backup schema and referential integrity', () => {
     expect(() => parseAppData(data)).toThrow('访问次数');
   });
   it('rejects oversized text and invalid colors', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     data.websites[0].description = 'a'.repeat(1001);
     expect(() => parseAppData(data)).toThrow('网站描述');
     data.websites[0].description = '';
@@ -86,7 +93,7 @@ describe('backup schema and referential integrity', () => {
 
 describe('hierarchical changes', () => {
   it('deleting a category removes its descendant groups and websites only', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     const before = JSON.stringify(data);
     const removed = new Set(data.groups.filter(item => item.categoryId === data.categories[0].id).map(item => item.id));
     const result = removeCategory(data, data.categories[0].id);
@@ -97,7 +104,7 @@ describe('hierarchical changes', () => {
     expect(() => parseAppData(result)).not.toThrow();
   });
   it('deleting a group keeps its category and sibling groups', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     const result = removeGroup(data, data.groups[0].id);
     expect(result.categories).toEqual(data.categories);
     expect(result.groups).toHaveLength(data.groups.length - 1);
@@ -112,8 +119,8 @@ describe('hierarchical changes', () => {
     expect(reorderItems(source, 'unknown', 'a')).toBe(source);
   });
   it('merges the same backup twice with fresh IDs and intact parent links', () => {
-    const current = createInitialData();
-    const imported = createInitialData();
+    const current = createExampleData();
+    const imported = createExampleData();
     imported.settings.theme = 'dark';
     const once = mergeAppData(current, imported);
     const twice = mergeAppData(once, imported);
@@ -128,7 +135,7 @@ describe('hierarchical changes', () => {
 
 describe('global search', () => {
   it('searches titles, URLs, descriptions, tags and both ancestor labels', () => {
-    const data = createInitialData();
+    const data = createExampleData();
     expect(searchWebsites(data, 'GITHUB')[0].title).toBe('GitHub');
     expect(searchWebsites(data, 'developer.mozilla')[0].title).toBe('MDN Web Docs');
     expect(searchWebsites(data, '设计 灵感').every(site => data.groups.some(group => group.id === site.groupId))).toBe(true);

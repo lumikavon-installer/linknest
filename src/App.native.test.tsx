@@ -10,7 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppData } from "./lib/model";
-import { createInitialData } from "./lib/seed";
+import { createExampleData } from "./test/fixtures";
 
 const native = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -53,7 +53,7 @@ beforeEach(() => {
   native.invoke.mockReset();
   native.events.clear();
   native.failSave = false;
-  const seed = createInitialData();
+  const seed = createExampleData();
   stored = {
     ...seed,
     categories: seed.categories.slice(0, 1),
@@ -200,10 +200,10 @@ it("keeps an open editor draft while applying external fields and shares sync st
     ([command]) => command === "config_sync",
   ).length;
   await user.click(
-    screen.getAllByRole("button", { name: "偏好同步：偏好自动同步已开启" })[0],
+    screen.getAllByRole("button", { name: "数据同步：数据自动同步已开启" })[0],
   );
   expect(
-    screen.getByRole("tab", { name: "偏好同步" }).getAttribute("aria-selected"),
+    screen.getByRole("tab", { name: "数据同步" }).getAttribute("aria-selected"),
   ).toBe("true");
   expect(
     native.invoke.mock.calls.filter(([command]) => command === "config_sync"),
@@ -232,4 +232,104 @@ it("does not recreate a CLI-deleted website when its older editor is saved", asy
     native.invoke.mock.calls.filter(([command]) => command === "save_data"),
   ).toHaveLength(0);
   expect(stored.websites.map((site) => site.title)).toEqual(["Notion"]);
+});
+
+it.each(["分类", "分组"])(
+  "reconfirms bulk %s deletion when external sync adds descendants during confirmation",
+  async (kind) => {
+    const user = userEvent.setup();
+    await openApp();
+    const target = kind === "分类" ? stored.categories[0] : stored.groups[0];
+    await user.click(screen.getByRole("button", { name: "批量管理" }));
+    let manager = within(screen.getByRole("dialog"));
+    if (kind === "分组")
+      await user.click(manager.getByRole("button", { name: /^分组/ }));
+    await user.click(
+      manager.getByRole("checkbox", { name: `选择 ${target.name}` }),
+    );
+    await user.click(manager.getByRole("button", { name: "删除所选" }));
+    expect(screen.getByRole("dialog").textContent).toContain("2 个网站");
+    await externalChange((data) => {
+      let groupId = data.groups[0].id;
+      if (kind === "分类") {
+        groupId = "group-external";
+        data.groups.push({
+          ...data.groups[0],
+          id: groupId,
+          name: "同步新分组",
+        });
+      }
+      data.websites.push({
+        ...data.websites[0],
+        id: "site-external",
+        groupId,
+        title: "同步新网站",
+        url: "https://external.example/",
+      });
+    });
+    manager = within(screen.getByRole("dialog"));
+    await user.click(manager.getByRole("button", { name: "确认删除" }));
+    expect(manager.getByRole("alert").textContent).toContain("重新确认");
+    expect(manager.getByText(/3 个网站/)).toBeTruthy();
+    expect(stored.websites.some((site) => site.id === "site-external")).toBe(
+      true,
+    );
+    expect(
+      native.invoke.mock.calls.filter(([command]) => command === "save_data"),
+    ).toHaveLength(0);
+    await user.click(manager.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(stored.websites).toHaveLength(0));
+    expect(
+      native.invoke.mock.calls.filter(([command]) => command === "save_data"),
+    ).toHaveLength(1);
+  },
+);
+
+it("reconfirms single category deletion when membership changes without changing the count", async () => {
+  const user = userEvent.setup();
+  await openApp();
+  await user.click(screen.getByRole("button", { name: "工作台 分类操作" }));
+  await user.click(screen.getByRole("menuitem", { name: "删除分类" }));
+  await externalChange((data) => {
+    data.websites[1] = {
+      ...data.websites[0],
+      id: "site-external",
+      title: "同步新网站",
+      url: "https://external.example/",
+    };
+  });
+  await user.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "确认删除",
+    }),
+  );
+  expect(screen.getByRole("dialog").textContent).toContain("重新确认");
+  expect(screen.getByRole("dialog").textContent).toContain("2 个网站");
+  expect(stored.websites).toHaveLength(2);
+  await user.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "取消" }),
+  );
+  expect(
+    native.invoke.mock.calls.filter(([command]) => command === "save_data"),
+  ).toHaveLength(0);
+});
+
+it("prunes externally deleted selections and never retains ghost website IDs", async () => {
+  const user = userEvent.setup();
+  await openApp();
+  await user.click(screen.getByRole("button", { name: "批量选择" }));
+  await user.click(screen.getByRole("checkbox", { name: "选择 Notion" }));
+  await externalChange((data) => {
+    data.websites = data.websites.filter((site) => site.title !== "Notion");
+  });
+  expect(screen.getByText("已选 0 项")).toBeTruthy();
+  expect(
+    (screen.getByRole("button", { name: "删除所选" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  await user.click(screen.getByRole("checkbox", { name: /全选当前结果/ }));
+  await user.click(screen.getByRole("button", { name: "删除所选" }));
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "0 个分类、0 个分组和 1 个网站",
+  );
 });

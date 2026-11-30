@@ -36,7 +36,7 @@ impl State {
             None => Metadata {
                 current: Stamp {
                     sha256: sha256.clone(),
-                    updated_at: EPOCH.into(),
+                    updated_at: adapter.initial_updated_at().unwrap_or_else(|| EPOCH.into()),
                 },
                 pending: None,
             },

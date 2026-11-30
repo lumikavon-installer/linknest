@@ -27,6 +27,7 @@
     "allow-set-toggle-shortcut",
     "allow-set-toggle-shortcut-paused",
     "allow-quit-app",
+    "allow-hide-main-window",
     "allow-toggle-devtools",
     "dialog:allow-open",
     "dialog:allow-save",

@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="28" y="28" width="968" height="968" rx="224" fill="#177A60"/>
-  <path d="M280 324h420a42 42 0 0 1 42 42v370a42 42 0 0 1-42 42H280a42 42 0 0 1-42-42V366a42 42 0 0 1 42-42z" fill="#9BD4BE"/>
-  <path d="M338 248h356a42 42 0 0 1 42 42v394a42 42 0 0 1-42 42H338a42 42 0 0 1-42-42V290a42 42 0 0 1 42-42z" fill="#DCF2E8"/>
-  <path d="M418 188h312a42 42 0 0 1 42 42v394a42 42 0 0 1-42 42H418a42 42 0 0 1-42-42V230a42 42 0 0 1 42-42z" fill="#FFFFFF"/>
-  <path d="M452 294h240M452 358h160" stroke="#177A60" stroke-width="26" stroke-linecap="round"/>
-  <path d="M570 464v108l48-32 48 32V464" fill="#177A60"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>LINK</title>
+  <rect x="0" y="0" width="64" height="64" rx="14" fill="#16755b"/>
+  <polygon points="12,10 17,10 17,24 29,24 29,29 12,29" fill="#ffffff"/>
+  <polygon points="35,10 53,10 53,15 47,15 47,24 53,24 53,29 35,29 35,24 41,24 41,15 35,15" fill="#ffffff"/>
+  <polygon points="12,54 12,35 17,35 24,45.5 24,35 29,35 29,54 24,54 17,43.5 17,54" fill="#ffffff"/>
+  <polygon points="35,35 40,35 40,42.5 47,35 53.5,35 44.5,44.5 54,54 47,54 40,46.5 40,54 35,54" fill="#ffffff"/>
 </svg>

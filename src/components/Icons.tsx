@@ -20,6 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { CSSProperties } from "react";
+import appIcon from "../../src-tauri/icons/icon.svg?inline";
 const iconMap: Record<string, LucideIcon> = {
   briefcase: BriefcaseBusiness,
   work: BriefcaseBusiness,
@@ -80,14 +81,14 @@ export function CategoryIcon({
   const Icon = iconMap[name] || Folder;
   return <Icon size={size} strokeWidth={1.8} aria-hidden="true" />;
 }
-export function BrandMark() {
+export function BrandMark({ size = 38 }: { size?: number }) {
   return (
-    <span className="brand-mark" aria-hidden="true">
-      <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
-        <rect x="3" y="4" width="9" height="20" rx="2" fill="currentColor" />
-        <rect x="16" y="4" width="9" height="8" rx="2" fill="currentColor" />
-        <rect x="16" y="16" width="9" height="8" rx="2" fill="currentColor" />
-      </svg>
+    <span
+      className="brand-mark"
+      aria-hidden="true"
+      style={{ width: size, height: size }}
+    >
+      <img src={appIcon} alt="" draggable={false} />
     </span>
   );
 }

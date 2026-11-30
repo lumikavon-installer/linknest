@@ -40,13 +40,16 @@ $eventName = 'LinkNestSmoke-' + [guid]::NewGuid().ToString('N')
 $null = Register-ObjectEvent -InputObject $watcher -EventName Created -SourceIdentifier $eventName
 $oldData = $env:LINKNEST_DATA_DIR
 $oldSocket = $env:LINKNEST_SOCKET
+$oldManager = $env:LINKNEST_SYNC_MANAGER_DIR
 $appProcess = $null
 try {
     $env:LINKNEST_DATA_DIR = $dataDirectory
     $env:LINKNEST_SOCKET = $socket
+    $env:LINKNEST_SYNC_MANAGER_DIR = Join-Path $sandbox 'manager'
     $appProcess = Start-Process -FilePath $Application -PassThru -WorkingDirectory (Split-Path $Application) -RedirectStandardError (Join-Path $sandbox 'app.stderr')
     $env:LINKNEST_DATA_DIR = $oldData
     $env:LINKNEST_SOCKET = $oldSocket
+    $env:LINKNEST_SYNC_MANAGER_DIR = $oldManager
     if (-not (Test-Path $socket)) {
         $null = Wait-Event -SourceIdentifier $eventName -Timeout 45
     }
@@ -91,6 +94,7 @@ try {
 } finally {
     $env:LINKNEST_DATA_DIR = $oldData
     $env:LINKNEST_SOCKET = $oldSocket
+    $env:LINKNEST_SYNC_MANAGER_DIR = $oldManager
     if ($appProcess -and -not $appProcess.HasExited) {
         Stop-Process -Id $appProcess.Id -ErrorAction SilentlyContinue
     }

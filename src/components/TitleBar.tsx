@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Link2, Maximize2, Minimize2, Minus, Terminal, X } from "lucide-react";
+import { Maximize2, Minimize2, Minus, Terminal, X } from "lucide-react";
 import { isDesktop, isDevBuild, toggleDevtools } from "../lib/platform";
+import { BrandMark } from "./Icons";
 
 /**
  * Frameless-window title bar. The native decorations are disabled in
@@ -52,10 +53,8 @@ export function TitleBar() {
       }}
     >
       <div className="titlebar-brand" data-tauri-drag-region>
-        <span className="titlebar-mark">
-          <Link2 size={14} />
-        </span>
-        <span className="titlebar-title">拾页 LinkNest</span>
+        <BrandMark size={24} />
+        <span className="titlebar-title">我的导航 LinkNest</span>
         {devBuild && <span className="titlebar-dev">DEV</span>}
       </div>
       <div className="titlebar-drag" data-tauri-drag-region />

@@ -17,6 +17,62 @@ impl ConfigAdapter for Preferences {
     }
 }
 
+struct Versioned {
+    value: Mutex<Value>,
+    initial: Option<String>,
+}
+impl ConfigAdapter for Versioned {
+    fn read(&self) -> Result<Value> {
+        Ok(self.value.lock().unwrap().clone())
+    }
+    fn apply(&self, value: Value, expected: &str) -> Result<()> {
+        let mut current = self.value.lock().unwrap();
+        if digest(&current)? != expected {
+            return Err("SYNC_LOCAL_CHANGED".into());
+        }
+        *current = value;
+        Ok(())
+    }
+    fn initial_updated_at(&self) -> Option<String> {
+        self.initial.clone()
+    }
+}
+
+#[test]
+fn existing_records_have_an_initial_version_while_defaults_keep_epoch() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap();
+    platform::private_dir(&path).unwrap();
+    let adapter = Versioned {
+        value: Mutex::new(json!({"records":["existing"]})),
+        initial: Some("2025-11-01T10:00:00Z".into()),
+    };
+    let mut state = state::State::load(&path.join("records.json"), &adapter).unwrap();
+    assert_eq!(state.snapshot(&adapter).unwrap().1, "2025-11-01T10:00:00Z");
+    let expected = digest(&adapter.read().unwrap()).unwrap();
+    state
+        .apply(
+            &adapter,
+            json!({"records":[]}),
+            &expected,
+            "2030-01-01T00:00:00Z",
+        )
+        .unwrap();
+    assert_eq!(state.snapshot(&adapter).unwrap().1, "2030-01-01T00:00:00Z");
+    drop(state);
+    let mut restored = state::State::load(&path.join("records.json"), &adapter).unwrap();
+    assert_eq!(
+        restored.snapshot(&adapter).unwrap().1,
+        "2030-01-01T00:00:00Z"
+    );
+    let defaults = Versioned {
+        value: Mutex::new(json!({"records":[]})),
+        initial: None,
+    };
+    let mut state = state::State::load(&path.join("defaults.json"), &defaults).unwrap();
+    assert_eq!(state.snapshot(&defaults).unwrap().1, state::EPOCH);
+}
+
 #[test]
 fn startup_retries_and_updates_registration_without_resetting_choices() {
     let manager_dir = tempfile::tempdir().unwrap();
@@ -79,7 +135,9 @@ fn startup_retries_and_updates_registration_without_resetting_choices() {
             };
             let mut response = serde_json::to_vec(&json!({"ok":true,"data":data})).unwrap();
             response.push(b'\n');
-            stream.write_all(&response).unwrap();
+            if let Err(error) = stream.write_all(&response) {
+                assert!(server_stopped.load(Ordering::Acquire), "{error}");
+            }
         }
     });
     let application_dir = tempfile::tempdir().unwrap();
@@ -116,8 +174,8 @@ fn startup_retries_and_updates_registration_without_resetting_choices() {
     assert_eq!(status["auto_sync"], false);
     assert_eq!(status["running"], false);
     assert_eq!(manager_status_at(Ok(paths))["manager_running"], true);
-    drop(handle);
     stopped.store(true, Ordering::Release);
+    drop(handle);
     server.join().unwrap();
 }
 

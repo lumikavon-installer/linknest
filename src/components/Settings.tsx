@@ -41,7 +41,7 @@ const SECTIONS: {
   { key: "startup", label: "启动与托盘", icon: Power },
   { key: "data", label: "数据与备份", icon: Database },
   { key: "shortcuts", label: "快捷键", icon: Keyboard },
-  { key: "sync", label: "偏好同步", icon: Cloud },
+  { key: "sync", label: "数据同步", icon: Cloud },
 ];
 
 export function Settings({
@@ -79,13 +79,13 @@ export function Settings({
   return (
     <Modal
       title="偏好设置"
-      subtitle="把拾页调整成你习惯的样子。"
+      subtitle="把我的导航调整成你习惯的样子。"
       onClose={onClose}
       returnFocus={returnFocus}
       wide
       footer={
         <>
-          <span className="settings-version">拾页 LinkNest · v{version}</span>
+          <span className="settings-version">我的导航 LinkNest · v{version}</span>
           <button className="primary-button" onClick={onClose}>
             <Check size={16} />
             完成
@@ -231,7 +231,7 @@ export function Settings({
                       <div className="settings-row">
                         <div className="settings-row-text">
                           <strong>删除网站前确认</strong>
-                          <span>删除分类、分组或替换数据时始终确认。</span>
+                          <span>批量删除、删除分类或分组、替换数据时始终确认。</span>
                         </div>
                         <button
                           type="button"
@@ -255,7 +255,7 @@ export function Settings({
                     <>
                       <SwitchRow
                         title="开机自启动"
-                        description="登录 Windows 后自动启动拾页。"
+                        description="登录 Windows 后自动启动我的导航。"
                         checked={data.settings.autoStart}
                         disabled={!desktop}
                         onChange={(checked) => update({ autoStart: checked })}
@@ -275,7 +275,7 @@ export function Settings({
                         onChange={(checked) => update({ closeToTray: checked })}
                       />
                       <p className="field-hint">
-                        托盘菜单可显示或隐藏主窗口，并彻底退出拾页。
+                        托盘菜单可显示或隐藏主窗口，并彻底退出我的导航。
                         {!desktop &&
                           " 这些选项在浏览器预览中仅保存偏好，不会生效。"}
                       </p>
@@ -336,7 +336,7 @@ export function Settings({
                     <>
                       <div className="settings-row">
                         <div className="settings-row-text">
-                          <strong>显示 / 隐藏拾页</strong>
+                          <strong>显示 / 隐藏我的导航</strong>
                           <span>
                             全局快捷键，在其他应用里也能随时唤出或收起主窗口。
                           </span>
@@ -444,7 +444,7 @@ function ShortcutRecorder({
     if (!pausedRef.current) return;
     pausedRef.current = false;
     void setPaused(false, next).catch(() =>
-      setHint("无法恢复全局快捷键，请重新设置或重启拾页"),
+      setHint("无法恢复全局快捷键，请重新设置或重启我的导航"),
     );
   };
   const start = () => {

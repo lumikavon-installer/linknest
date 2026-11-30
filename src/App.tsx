@@ -21,7 +21,6 @@ import {
   Globe2,
   Grid2X2,
   LayoutGrid,
-  Link2,
   List,
   Loader2,
   Menu,
@@ -46,12 +45,18 @@ import {
   createId,
   mergeAppData,
   parseAppData,
-  removeCategory,
-  removeGroup,
   reorderItems,
   searchWebsites,
 } from "./lib/model";
 import { createInitialData } from "./lib/seed";
+import {
+  dragKind,
+  readDrag,
+  dropEdge,
+  dropNavigation,
+  type DragItem,
+  type DropTarget,
+} from "./lib/drag";
 import {
   exportBackup,
   flushPendingSaves,
@@ -82,6 +87,16 @@ import {
 } from "./components/Editors";
 import { WebsiteCard } from "./components/WebsiteCard";
 import { Settings, type SettingsSection } from "./components/Settings";
+import {
+  BatchManagement,
+  SelectionToolbar,
+  deletePlanned,
+  deletionDescription,
+  deletionPlan,
+  useScopedSelection,
+  type DeletionPlan,
+  type Selection,
+} from "./components/BatchManagement";
 
 type View = "category" | "all" | "favorites" | "recent";
 type Sort = "manual" | "name" | "visited";
@@ -91,12 +106,14 @@ type Dialog =
   | { kind: "group"; group?: Group }
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "quick-open" }
+  | { kind: "batch" }
+  | { kind: "drop-site"; siteId: string; categoryId: string }
   | { kind: "import"; incoming: AppData }
   | {
       kind: "confirm";
       title: string;
       description: string;
-      action: () => void;
+      action: () => boolean | void;
       button?: string;
     };
 type Notice = { message: string; error?: boolean };
@@ -126,6 +143,7 @@ function Application() {
   const [view, setView] = useState<View>("category");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>("manual");
+  const [selecting, setSelecting] = useState(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
@@ -136,8 +154,9 @@ function Application() {
     () => window.matchMedia?.("(max-width: 860px)").matches || false,
   );
   const [searchLimit, setSearchLimit] = useState(120);
-  const [dragCategory, setDragCategory] = useState("");
-  const [dragGroup, setDragGroup] = useState("");
+  const [dragItem, setDragItem] = useState<DragItem | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [dragDestination, setDragDestination] = useState("");
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [systemDark, setSystemDark] = useState(
@@ -418,7 +437,7 @@ function Application() {
           event.preventDefault();
           closing = false;
           try {
-            await getCurrentWindow().hide();
+            await invoke("hide_main_window");
             notify("已最小化到系统托盘");
           } catch (error) {
             notify(`无法隐藏到系统托盘：${errorText(error)}`, true);
@@ -536,7 +555,11 @@ function Application() {
   );
   const isSearch = query.trim().length > 0;
   const canReorder =
-    view === "category" && !isSearch && sort === "manual" && !!group;
+    !selecting &&
+    view === "category" &&
+    !isSearch &&
+    sort === "manual" &&
+    !!group;
   // "最近访问" always orders by visit time, including while searching, so the
   // disabled sort control and the rendered order can never disagree.
   const effectiveSort: Sort = view === "recent" ? "visited" : sort;
@@ -567,6 +590,10 @@ function Application() {
     visibleSites.length > searchLimit
       ? visibleSites.slice(0, searchLimit)
       : visibleSites;
+  const siteSelection = useScopedSelection(
+    JSON.stringify([view, category?.id, group?.id, query, effectiveSort]),
+    visibleSites.map((site) => site.id),
+  );
   const categorySiteCount = categoryCounts.get(category?.id || "") || 0;
   useEffect(() => {
     setSearchLimit(120);
@@ -644,13 +671,18 @@ function Application() {
           setMobileOpen(false);
           return;
         }
+        if (selecting) {
+          siteSelection.clear();
+          setSelecting(false);
+          return;
+        }
         setQuery("");
         searchRef.current?.blur();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [addWebsite, dialog, mobileOpen]);
+  }, [addWebsite, dialog, mobileOpen, selecting, siteSelection.clear]);
 
   const saveWebsite = async (site: Website) => {
     const previous = dataRef.current?.websites.find((s) => s.id === site.id);
@@ -836,7 +868,7 @@ function Application() {
   const confirm = (
     title: string,
     description: string,
-    action: () => void,
+    action: () => boolean | void,
     button = "确认删除",
   ) => setDialog({ kind: "confirm", title, description, action, button });
   const focusAfterRemoval = (index: number) =>
@@ -891,33 +923,47 @@ function Application() {
       );
     else action();
   };
-  const deleteCategory = (item: Category) => {
-    const childGroups =
-      data?.groups.filter((g) => g.categoryId === item.id) || [];
-    const count =
-      data?.websites.filter((s) => childGroups.some((g) => g.id === s.groupId))
-        .length || 0;
-    const index = data?.categories.findIndex((c) => c.id === item.id) ?? -1;
+  const deleteSelection = (plan: DeletionPlan) => {
+    const current = dataRef.current;
+    if (
+      !current ||
+      deletionPlan(current, plan.selection).signature !== plan.signature
+    )
+      return false;
+    return commit((d) => deletePlanned(d, plan), "所选内容已删除");
+  };
+  const confirmSelection = (
+    selection: Selection,
+    title: string,
+    afterDelete?: () => void,
+    changed = false,
+  ) => {
+    if (!dataRef.current) return;
+    const plan = deletionPlan(dataRef.current, selection);
     confirm(
-      `删除分类「${item.name}」？`,
-      `同时删除其中的 ${childGroups.length} 个分组和 ${count} 个网站。此操作无法撤销。`,
+      title,
+      `${changed ? "导航内容已变化，请核对最新数量后重新确认。" : ""}${deletionDescription(plan)}`,
       () => {
-        if (commit((d) => removeCategory(d, item.id), "分类及所属内容已删除"))
-          focusAfterCategoryRemoval(index);
+        if (!deleteSelection(plan)) {
+          confirmSelection(selection, title, afterDelete, true);
+          return false;
+        }
+        afterDelete?.();
       },
     );
   };
+  const deleteCategory = (item: Category) => {
+    const index = data?.categories.findIndex((c) => c.id === item.id) ?? -1;
+    confirmSelection(
+      { categories: [item.id] },
+      `删除分类「${item.name}」？`,
+      () => focusAfterCategoryRemoval(index),
+    );
+  };
   const deleteGroup = (item: Group) => {
-    const count =
-      data?.websites.filter((s) => s.groupId === item.id).length || 0;
     const index = groups.findIndex((g) => g.id === item.id);
-    confirm(
-      `删除分组「${item.name}」？`,
-      `同时删除分组内的 ${count} 个网站。此操作无法撤销。`,
-      () => {
-        if (commit((d) => removeGroup(d, item.id), "分组及所属网站已删除"))
-          focusAfterGroupRemoval(index);
-      },
+    confirmSelection({ groups: [item.id] }, `删除分组「${item.name}」？`, () =>
+      focusAfterGroupRemoval(index),
     );
   };
   const moveInArray = (
@@ -1010,22 +1056,166 @@ function Application() {
       setBusy(false);
     }
   };
-  const categoryDrop = (e: DragEvent, target: string) => {
-    e.preventDefault();
-    setDragCategory("");
-    const id = e.dataTransfer.getData("text/linknest-category");
-    if (id && id !== target)
-      commit((d) => ({
-        ...d,
-        categories: reorderItems(d.categories, id, target),
-      }));
+  const endDrag = () => {
+    setDragItem(null);
+    setDropTarget(null);
+    setDragDestination("");
   };
-  const groupDrop = (e: DragEvent, target: string) => {
+  const startDrag = (e: DragEvent, source: DragItem) => {
+    if (selecting) {
+      e.preventDefault();
+      return;
+    }
+    e.stopPropagation();
+    e.dataTransfer.setData(`text/linknest-${source.kind}`, source.id);
+    e.dataTransfer.effectAllowed = "move";
+    setDragItem(source);
+  };
+  const moveNavigation = (
+    source: DragItem,
+    target: DropTarget,
+    nextData = dataRef.current,
+  ) => {
+    if (!nextData) return false;
+    try {
+      const next = dropNavigation(nextData, source, target);
+      if (next === nextData) return true;
+      if (
+        !commit(
+          () => next,
+          source.kind === "category"
+            ? "分类顺序已更新"
+            : source.kind === "group"
+              ? "分组已移动"
+              : "网站已移动",
+        )
+      )
+        return false;
+      const destination =
+        source.kind === "group"
+          ? next.groups.find((item) => item.id === source.id)
+          : source.kind === "site"
+            ? next.groups.find(
+                (item) =>
+                  item.id ===
+                  next.websites.find((site) => site.id === source.id)?.groupId,
+              )
+            : undefined;
+      if (destination) {
+        setCategoryId(destination.categoryId);
+        setGroupId(destination.id);
+        setView("category");
+        setQuery("");
+      }
+      return true;
+    } catch (error) {
+      notify(errorText(error), true);
+      return false;
+    }
+  };
+  const dragOver = (
+    e: DragEvent<HTMLElement>,
+    target: DragItem,
+    horizontal = false,
+  ) => {
+    const kind = dragKind(e.dataTransfer);
+    if (selecting || !kind || (target.kind === "group" && kind === "category"))
+      return;
     e.preventDefault();
-    setDragGroup("");
-    const id = e.dataTransfer.getData("text/linknest-group");
-    if (id && id !== target && groups.some((g) => g.id === id))
-      commit((d) => ({ ...d, groups: reorderItems(d.groups, id, target) }));
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    const edge =
+      kind === target.kind
+        ? dropEdge(e.currentTarget, e.clientX, e.clientY, horizontal)
+        : undefined;
+    setDropTarget((previous) =>
+      previous?.kind === target.kind &&
+      previous.id === target.id &&
+      previous.edge === edge
+        ? previous
+        : { ...target, edge },
+    );
+    if (kind === "site" && target.kind === "category")
+      setDragDestination(target.id);
+  };
+  const leaveDrop = (e: DragEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+      setDropTarget(null);
+  };
+  const navigationDrop = (
+    e: DragEvent<HTMLElement>,
+    target: DragItem,
+    horizontal = false,
+  ) => {
+    const source = readDrag(e.dataTransfer);
+    if (selecting || !source) return;
+    e.preventDefault();
+    e.stopPropagation();
+    endDrag();
+    if (source.kind === "site" && target.kind === "category") {
+      const current = dataRef.current;
+      if (
+        !current?.categories.some((item) => item.id === target.id) ||
+        !current.websites.some((item) => item.id === source.id)
+      ) {
+        notify("拖动的网站或目标分类已变化，请重新拖动。", true);
+        return;
+      }
+      const destinations = current.groups.filter(
+        (item) => item.categoryId === target.id,
+      );
+      if (destinations.length === 1)
+        moveNavigation(source, { kind: "group", id: destinations[0].id });
+      else
+        setDialog({
+          kind: "drop-site",
+          siteId: source.id,
+          categoryId: target.id,
+        });
+    } else
+      moveNavigation(source, {
+        ...target,
+        edge:
+          source.kind === target.kind
+            ? dropEdge(e.currentTarget, e.clientX, e.clientY, horizontal)
+            : undefined,
+      });
+  };
+  const dropClass = (kind: DragItem["kind"], id: string) =>
+    dropTarget?.kind === kind && dropTarget.id === id
+      ? `drag-over ${dropTarget.edge ? `drop-${dropTarget.edge}` : "drop-inside"}`
+      : "";
+  const finishSiteDrop = (groupId?: string) => {
+    if (dialog?.kind !== "drop-site") return;
+    const current = dataRef.current;
+    if (
+      !current?.categories.some((item) => item.id === dialog.categoryId) ||
+      (groupId &&
+        !current.groups.some(
+          (item) =>
+            item.id === groupId && item.categoryId === dialog.categoryId,
+        ))
+    ) {
+      notify("目标分类或分组已变化，请取消后重新拖动。", true);
+      return;
+    }
+    const destination: Group = {
+      id: groupId || createId("group"),
+      categoryId: dialog.categoryId,
+      name: "常用网站",
+      createdAt: new Date().toISOString(),
+    };
+    const base = groupId
+      ? current
+      : { ...current, groups: [...current.groups, destination] };
+    if (
+      moveNavigation(
+        { kind: "site", id: dialog.siteId },
+        { kind: "group", id: destination.id },
+        base,
+      )
+    )
+      setDialog(null);
   };
 
   if (loading)
@@ -1188,79 +1378,113 @@ function Application() {
             {data.categories.map((item, index) => {
               const count = categoryCounts.get(item.id) || 0;
               return (
-                <div
-                  key={item.id}
-                  ref={category?.id === item.id ? activeCategoryRef : undefined}
-                  className={`category-row ${view === "category" && category?.id === item.id && !isSearch ? "active" : ""} ${dragCategory === item.id ? "drag-over" : ""}`}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData("text/linknest-category", item.id);
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
-                  onDragOver={(e) => {
-                    if (
-                      e.dataTransfer.types.includes("text/linknest-category")
-                    ) {
-                      e.preventDefault();
-                      setDragCategory(item.id);
+                <div key={item.id}>
+                  <div
+                    ref={
+                      category?.id === item.id ? activeCategoryRef : undefined
                     }
-                  }}
-                  onDragLeave={() => setDragCategory("")}
-                  onDrop={(e) => categoryDrop(e, item.id)}
-                >
-                  <button
-                    className="category-button"
-                    onClick={() => selectCategory(item.id)}
+                    className={`category-row ${view === "category" && category?.id === item.id && !isSearch ? "active" : ""} ${dropClass("category", item.id)}`}
+                    draggable={!selecting}
+                    onDragStart={(e) =>
+                      startDrag(e, { kind: "category", id: item.id })
+                    }
+                    onDragEnd={endDrag}
+                    onDragOver={(e) =>
+                      dragOver(e, { kind: "category", id: item.id })
+                    }
+                    onDragLeave={leaveDrop}
+                    onDrop={(e) =>
+                      navigationDrop(e, { kind: "category", id: item.id })
+                    }
+                    title="拖动调整分类顺序；可接收网站或分组"
                   >
-                    <span className="nav-icon" style={{ color: item.color }}>
-                      <CategoryIcon name={item.icon} />
-                    </span>
-                    <span className="nav-label">{item.name}</span>
-                    <span className="nav-count">{count}</span>
-                  </button>
-                  <div className="category-actions">
-                    <ActionMenu
-                      label={`${item.name} 分类操作`}
-                      items={[
-                        {
-                          label: "编辑分类",
-                          icon: Pencil,
-                          onClick: () =>
-                            setDialog({ kind: "category", category: item }),
-                        },
-                        {
-                          label: "向上移动",
-                          icon: ArrowUp,
-                          onClick: () =>
-                            moveInArray(
-                              "categories",
-                              item.id,
-                              -1,
-                              data.categories.map((c) => c.id),
-                            ),
-                          disabled: index === 0,
-                        },
-                        {
-                          label: "向下移动",
-                          icon: ArrowDown,
-                          onClick: () =>
-                            moveInArray(
-                              "categories",
-                              item.id,
-                              1,
-                              data.categories.map((c) => c.id),
-                            ),
-                          disabled: index === data.categories.length - 1,
-                        },
-                        {
-                          label: "删除分类",
-                          icon: Trash2,
-                          onClick: () => deleteCategory(item),
-                          danger: true,
-                        },
-                      ]}
-                    />
+                    <button
+                      className="category-button"
+                      onClick={() => selectCategory(item.id)}
+                    >
+                      <span className="nav-icon" style={{ color: item.color }}>
+                        <CategoryIcon name={item.icon} />
+                      </span>
+                      <span className="nav-label">{item.name}</span>
+                      <span className="nav-count">{count}</span>
+                    </button>
+                    <div className="category-actions">
+                      <ActionMenu
+                        label={`${item.name} 分类操作`}
+                        items={[
+                          {
+                            label: "编辑分类",
+                            icon: Pencil,
+                            onClick: () =>
+                              setDialog({ kind: "category", category: item }),
+                          },
+                          {
+                            label: "向上移动",
+                            icon: ArrowUp,
+                            onClick: () =>
+                              moveInArray(
+                                "categories",
+                                item.id,
+                                -1,
+                                data.categories.map((c) => c.id),
+                              ),
+                            disabled: index === 0,
+                          },
+                          {
+                            label: "向下移动",
+                            icon: ArrowDown,
+                            onClick: () =>
+                              moveInArray(
+                                "categories",
+                                item.id,
+                                1,
+                                data.categories.map((c) => c.id),
+                              ),
+                            disabled: index === data.categories.length - 1,
+                          },
+                          {
+                            label: "删除分类",
+                            icon: Trash2,
+                            onClick: () => deleteCategory(item),
+                            danger: true,
+                          },
+                        ]}
+                      />
+                    </div>
                   </div>
+                  {dragItem?.kind === "site" && dragDestination === item.id && (
+                    <div
+                      className="category-drop-groups"
+                      role="group"
+                      aria-label={`${item.name} 的目标分组`}
+                    >
+                      {data.groups
+                        .filter((entry) => entry.categoryId === item.id)
+                        .map((entry) => (
+                          <div
+                            key={entry.id}
+                            className={`group-drop-target ${dropClass("group", entry.id)}`}
+                            onDragOver={(e) =>
+                              dragOver(e, { kind: "group", id: entry.id })
+                            }
+                            onDragLeave={leaveDrop}
+                            onDrop={(e) =>
+                              navigationDrop(e, { kind: "group", id: entry.id })
+                            }
+                          >
+                            <FolderOpen size={14} />
+                            <span>{entry.name}</span>
+                          </div>
+                        ))}
+                      {!data.groups.some(
+                        (entry) => entry.categoryId === item.id,
+                      ) && (
+                        <span className="drop-empty-hint">
+                          放到分类上可新建分组并移入
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1275,7 +1499,7 @@ function Application() {
           <div className="sidebar-bottom">
             <div className="sidebar-tip">
               <div className="tip-mark">
-                <Link2 size={20} />
+                <BrandMark size={24} />
               </div>
               <strong>常用的，随手就到。</strong>
               <p>
@@ -1296,13 +1520,12 @@ function Application() {
               }}
               title={saveStatus === "error" ? "点击重试保存" : "查看数据与备份"}
             >
+              <BrandMark size={16} />
               {saveStatus === "saving" ? (
                 <Loader2 size={13} className="spinner" />
               ) : saveStatus === "error" ? (
                 <AlertCircle size={13} />
-              ) : (
-                <span className="status-dot" />
-              )}
+              ) : null}
               <span>
                 {saveStatus === "saving"
                   ? "正在保存…"
@@ -1330,7 +1553,7 @@ function Application() {
             </button>
             <div className="breadcrumb">
               <span className="breadcrumb-home">
-                <CompassMark />
+                <BrandMark size={16} />
                 我的导航
               </span>
               <ChevronRight className="breadcrumb-separator" size={14} />
@@ -1473,22 +1696,20 @@ function Application() {
                   {groups.map((item, index) => (
                     <div
                       key={item.id}
-                      className={`group-tab ${group?.id === item.id ? "active" : ""} ${dragGroup === item.id ? "drag-over" : ""}`}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData("text/linknest-group", item.id);
-                        e.dataTransfer.effectAllowed = "move";
-                      }}
-                      onDragOver={(e) => {
-                        if (
-                          e.dataTransfer.types.includes("text/linknest-group")
-                        ) {
-                          e.preventDefault();
-                          setDragGroup(item.id);
-                        }
-                      }}
-                      onDragLeave={() => setDragGroup("")}
-                      onDrop={(e) => groupDrop(e, item.id)}
+                      className={`group-tab ${group?.id === item.id ? "active" : ""} ${dropClass("group", item.id)}`}
+                      draggable={!selecting}
+                      onDragStart={(e) =>
+                        startDrag(e, { kind: "group", id: item.id })
+                      }
+                      onDragEnd={endDrag}
+                      onDragOver={(e) =>
+                        dragOver(e, { kind: "group", id: item.id }, true)
+                      }
+                      onDragLeave={leaveDrop}
+                      onDrop={(e) =>
+                        navigationDrop(e, { kind: "group", id: item.id }, true)
+                      }
+                      title="拖动调整分组顺序，或拖到其他分类中转移；可接收网站"
                     >
                       <button
                         id={`group-tab-${item.id}`}
@@ -1609,8 +1830,33 @@ function Application() {
                   <span className="section-count">{visibleSites.length}</span>
                 </div>
                 <div className="toolbar-actions">
-                  {canReorder && (
-                    <span className="drag-hint">拖拽卡片可排序</span>
+                  <button
+                    className="secondary-button"
+                    onClick={() => {
+                      siteSelection.clear();
+                      setSelecting(!selecting);
+                    }}
+                  >
+                    {selecting ? "退出选择" : "批量选择"}
+                  </button>
+                  <button
+                    className="secondary-button"
+                    onClick={() => {
+                      siteSelection.clear();
+                      setSelecting(false);
+                      setDialog({ kind: "batch" });
+                    }}
+                  >
+                    批量管理
+                  </button>
+                  {!selecting && (
+                    <span className="drag-hint">
+                      {dragItem?.kind === "group"
+                        ? "拖到左侧分类可转移分组"
+                        : canReorder
+                          ? "拖动排序，拖到分类或分组可转移"
+                          : "拖到分类或分组可转移网站"}
+                    </span>
                   )}
                   <select
                     className="sort-select"
@@ -1655,6 +1901,20 @@ function Application() {
                   </div>
                 </div>
               </div>
+              {selecting && (
+                <SelectionToolbar
+                  count={siteSelection.selected.length}
+                  total={visibleSites.length}
+                  onToggleAll={siteSelection.toggleAll}
+                  onDelete={() =>
+                    confirmSelection(
+                      { websites: siteSelection.selected },
+                      `删除所选 ${siteSelection.selected.length} 个网站？`,
+                      siteSelection.clear,
+                    )
+                  }
+                />
+              )}
               {visibleSites.length > 0 ? (
                 <div
                   className={
@@ -1665,6 +1925,9 @@ function Application() {
                     <WebsiteCard
                       key={site.id}
                       site={site}
+                      selecting={selecting}
+                      selected={siteSelection.selectedIds.has(site.id)}
+                      onSelect={() => siteSelection.toggle(site.id)}
                       location={
                         view !== "category" || isSearch
                           ? locationOf(site)
@@ -1710,13 +1973,20 @@ function Application() {
                       }
                       moveBefore={canReorder && index > 0}
                       moveAfter={canReorder && index < shownSites.length - 1}
-                      canDrag={canReorder}
-                      onDrop={(id) => {
-                        if (canReorder && shownSites.some((s) => s.id === id))
-                          commit((d) => ({
-                            ...d,
-                            websites: reorderItems(d.websites, id, site.id),
-                          }));
+                      canDrag={!selecting}
+                      canReorder={canReorder}
+                      draggingId={dragItem?.kind === "site" ? dragItem.id : ""}
+                      horizontal={data.settings.view === "grid"}
+                      onDragStart={(e) =>
+                        startDrag(e, { kind: "site", id: site.id })
+                      }
+                      onDragEnd={endDrag}
+                      onDrop={(id, edge) => {
+                        if (canReorder)
+                          moveNavigation(
+                            { kind: "site", id },
+                            { kind: "site", id: site.id, edge },
+                          );
                       }}
                     />
                   ))}
@@ -1832,6 +2102,14 @@ function Application() {
             onClose={() => setDialog(null)}
           />
         )}
+        {dialog?.kind === "batch" && (
+          <BatchManagement
+            data={data}
+            getData={() => dataRef.current!}
+            onDelete={deleteSelection}
+            onClose={() => setDialog(null)}
+          />
+        )}
         {dialog?.kind === "website" && (
           <WebsiteEditor
             key={dialog.site?.id || "new-site"}
@@ -1843,6 +2121,49 @@ function Application() {
             onClose={() => setDialog(null)}
             onSave={saveWebsite}
           />
+        )}
+        {dialog?.kind === "drop-site" && (
+          <Modal
+            title="移动网站"
+            subtitle={`选择「${data.categories.find((item) => item.id === dialog.categoryId)?.name || "目标分类"}」中的目标分组。`}
+            onClose={() => setDialog(null)}
+            footer={
+              <button
+                className="secondary-button"
+                onClick={() => setDialog(null)}
+              >
+                取消
+              </button>
+            }
+          >
+            <div className="drop-destinations">
+              {data.groups
+                .filter((item) => item.categoryId === dialog.categoryId)
+                .map((item) => (
+                  <button
+                    key={item.id}
+                    className="secondary-button"
+                    aria-label={`移动到 ${item.name}`}
+                    onClick={() => finishSiteDrop(item.id)}
+                  >
+                    <FolderOpen size={18} />
+                    <span>{item.name}</span>
+                    <ChevronRight size={16} />
+                  </button>
+                ))}
+              {!data.groups.some(
+                (item) => item.categoryId === dialog.categoryId,
+              ) && (
+                <button
+                  className="primary-button"
+                  onClick={() => finishSiteDrop()}
+                >
+                  <Plus size={18} />
+                  新建常用网站分组并移入
+                </button>
+              )}
+            </div>
+          </Modal>
         )}
         {dialog?.kind === "category" && (
           <CategoryEditor
@@ -1893,8 +2214,7 @@ function Application() {
                 <button
                   className="danger-button"
                   onClick={() => {
-                    dialog.action();
-                    setDialog(null);
+                    if (dialog.action() !== false) setDialog(null);
                   }}
                 >
                   <Trash2 size={16} />
@@ -1952,7 +2272,7 @@ function Application() {
             <div className="import-preview">
               <CheckCircle2 size={24} />
               <div>
-                <strong>可用的拾页备份</strong>
+                <strong>可用的我的导航备份</strong>
                 <p>
                   {dialog.incoming.categories.length} 个分类 ·{" "}
                   {dialog.incoming.groups.length} 个分组 ·{" "}
@@ -2034,7 +2354,4 @@ function Application() {
       </div>
     </div>
   );
-}
-function CompassMark() {
-  return <Globe2 size={16} strokeWidth={1.7} />;
 }

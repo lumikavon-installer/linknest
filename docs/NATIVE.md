@@ -1,4 +1,4 @@
-# 拾页 LinkNest：桌面端构建与本地数据
+# 我的导航 LinkNest：桌面端构建与本地数据
 
 本目录使用 Tauri 2、Rust 和系统 WebView 构建本地桌面应用。网站始终通过系统默认浏览器打开，主窗口用于管理收藏。
 
@@ -45,6 +45,10 @@ npm run tauri build
 
 自动化验收可在启动进程前将 `LINKNEST_DATA_DIR` 设为临时绝对路径，并将 `LINKNEST_SOCKET` 设为独立 socket 路径。这样可使用合成导航数据验证 CLI，而不修改日常导航文件。普通启动无需设置这些环境变量。
 
+同步集成测试同时将 `LINKNEST_SYNC_MANAGER_DIR` 设为隔离管理器目录（`agent.sock`、`agent.token`），避免临时应用更新真实管理器的注册或同步测试数据。未设置时使用 AI Config Manager 的标准本机端点。
+
+设置 `LINKNEST_DATA_DIR` 的隔离进程不会修改系统开机启动项，避免测试配置覆盖正式安装版的登录启动注册。
+
 ## 3. 保存与恢复
 
 一次保存按以下顺序进行：
@@ -63,9 +67,13 @@ npm run tauri build
 
 ## 4. 窗口、托盘与自启动
 
-主窗口使用 `decorations: false`，标题栏由前端 `components/TitleBar.tsx` 实现：拖动区域通过 `data-tauri-drag-region` 交给 Tauri，最小化、最大化/还原、关闭调用 `@tauri-apps/api/window`。窗口在 `setup` 中按显示器工作区的物理尺寸收窄并居中，最小逻辑尺寸为 720×560，避免 150%/200% 缩放下超出屏幕。
+主窗口使用 `decorations: false`，标题栏由前端 `components/TitleBar.tsx` 实现：拖动区域通过 `data-tauri-drag-region` 交给 Tauri，最小化、最大化/还原、关闭调用 `@tauri-apps/api/window`。窗口保留上次大小、位置和最大化状态，隐藏再显示时不再恢复默认大小或重新居中。最小逻辑尺寸为 720×560；窗口超出当前显示器工作区时才调整边界，工作区小于最小尺寸时以工作区为限。
 
-系统托盘在 Rust `setup` 中创建，菜单包含“显示主窗口”“隐藏主窗口”“退出拾页”。左键单击托盘图标显示窗口；退出菜单只发送 `linknest://quit` 事件，前端等待 `flushPendingSaves()` 成功后调用 `quit_app` 命令退出，避免未保存数据丢失。若托盘创建失败，启动时会强制显示主窗口，避免应用不可达。
+`tauri-plugin-single-instance` 首先初始化，按应用标识 `com.linknest.desktop` 保证单实例；再次启动会显示并激活现有窗口，新进程退出。安装版和开发版共享该标识，不能同时运行。
+
+`window_state.rs` 只跟踪正常窗口的大小、位置，独立记录最大化状态，隐藏到托盘前及正常退出时原子保存。普通启动使用系统应用配置目录中的 `.window-state.json`；设置 `LINKNEST_DATA_DIR` 时改用该目录内的 `window-state.json`，方便隔离测试。文件只用于恢复窗口几何及最大化状态，显示与隐藏仍由 `silentStart` 设置决定，不参与偏好同步。
+
+系统托盘在 Rust `setup` 中创建，菜单包含“显示主窗口”“隐藏主窗口”“退出我的导航”。左键单击托盘图标显示窗口；退出菜单只发送 `linknest://quit` 事件，前端等待 `flushPendingSaves()` 成功后调用 `quit_app` 命令退出，避免未保存数据丢失。若托盘创建失败，启动时会强制显示主窗口，避免应用不可达。
 
 设置项保存在 `navigation.json` 的 `settings` 中：
 
@@ -76,7 +84,7 @@ npm run tauri build
 | `closeToTray` | 点击关闭按钮时先等待保存，然后隐藏窗口而不是退出进程 |
 | `toggleShortcut` | 全局显示/隐藏主窗口的快捷键，默认 `Alt+Shift+B`；由设置页的录制控件修改，由 Rust 向操作系统注册 |
 
-开发构建会在自定义标题栏显示 `DEV` 标记和 DevTools 按钮。Windows 上 wry 的 `close_devtools` 是空实现，因此 Rust 跟踪打开的 `DevTools - …` 窗口句柄，关闭时发送 `WM_CLOSE`；非 Windows 平台直接调用 `close_devtools`。发布构建会编译出同一命令但返回错误，前端按钮会被 `import.meta.env.DEV` 静态移除。全局快捷键由 `tauri-plugin-global-shortcut` 注册：窗口已聚焦时按下会隐藏，隐藏、最小化或位于后台时按下会显示并聚焦。
+开发构建会在自定义标题栏显示 `DEV` 标记和 DevTools 按钮。Windows 上 wry 的 `close_devtools` 是空实现，因此 Rust 跟踪打开的 `DevTools - …` 窗口句柄，关闭时发送 `WM_CLOSE`；非 Windows 平台直接调用 `close_devtools`。发布构建会编译出同一命令但返回错误，前端按钮会被 `import.meta.env.DEV` 静态移除。全局快捷键由 `tauri-plugin-global-shortcut` 注册：默认 `Alt+Shift+B`，窗口可见且未最小化时按下会隐藏到托盘；隐藏或最小化时按下会恢复原窗口并聚焦。托盘、CLI 和重复启动共用窗口恢复逻辑。
 
 `autoStart` 在开发模式下会注册 `target/debug/linknest.exe`；发布前应关闭该选项，安装版再重新开启，以指向正式安装路径。
 
@@ -92,6 +100,7 @@ npm run tauri build
 | `set_toggle_shortcut` | `{ shortcut: string, previous?: string }` | 重新注册全局显示/隐藏快捷键；失败时尝试恢复 `previous` |
 | `set_toggle_shortcut_paused` | `{ paused: boolean, shortcut: string }` | 录制新组合键时暂停全局注册，结束后恢复 |
 | `quit_app` | 无 | 退出应用；由托盘退出事件在保存完成后调用 |
+| `hide_main_window` | 无 | 保存窗口状态后隐藏到托盘；关闭到托盘也使用该命令 |
 | `toggle_devtools` | 无 | 开发构建中开关 DevTools，返回当前是否打开 |
 
 数据按“分类 → 分组 → 网站”组织，数组顺序就是手动排序。`schemaVersion` 当前为 `1`，不接受未知版本。限制为 200 个分类、2,000 个分组、20,000 个网站以及 10 MiB 数据文件，实际适用容量还取决于界面与设备性能。它们是防止异常导入的保护上限，不是性能承诺。
@@ -131,4 +140,8 @@ cargo check
 
 仍**尚未执行验证**：macOS/Linux 原生编译、系统浏览器调用、原生导入/导出文件对话框、单实例聚焦、关闭前保存等待、真实鼠标拖拽、NSIS 安装与卸载、签名/公证。上线前应在目标系统补测这些项。
 
-图标为项目内确定性几何图形，已提供 PNG、ICO、ICNS 和 SVG 源文件。修改 SVG 或 `icons/generate_icons.py` 后可重建；Python 脚本需要 Pillow，仅用于图标开发，不是应用运行依赖。
+## 8. 图标
+
+统一应用标识为深绿色底、白色粗体的两行 LINK 字标。唯一矢量源为 `src-tauri/icons/icon.svg`，不依赖字体；标题栏、导航标识、保存状态栏及浏览器 favicon 直接使用此源，PNG、ICO 和 ICNS 由同一源生成。窗口/任务栏/托盘沿用 Tauri 的默认应用图标，NSIS 安装与卸载程序均显式使用 `icons/icon.ico`。
+
+修改 SVG 后运行 `npm run icons:generate`，用 `npm run icons:check` 检查生成文件是否一致。Python 脚本需要 Pillow，仅用于图标开发，不是应用运行依赖；ICO 包含 16、20、24、32、40、48、64、96、128、256 像素，以适配 Windows 不同缩放。前端构建将 SVG 内联，单文件预览不依赖额外图片文件。

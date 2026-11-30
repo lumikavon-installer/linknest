@@ -18,3 +18,10 @@ rejected without changing their permissions; a Windows test checks this boundary
 On Unix, long callback paths fall back to a private directory under canonical
 `/tmp` when the system temporary directory is also too long (macOS runners).
 Tests canonicalize temporary directories before checking the no-symlink policy.
+
+Optional `ConfigAdapter::initial_updated_at()` timestamps existing user records
+when first registered; default preferences and empty navigation retain the epoch.
+The SDK validates supplied timestamps and preserves metadata on later starts.
+`start_with_manager_directory` and `manager_status_with_directory` support an
+explicit private local manager directory, so integration tests never register
+their synthetic navigation with the user's running manager.

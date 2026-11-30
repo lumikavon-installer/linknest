@@ -119,6 +119,7 @@ linknest-cli window toggle
 linknest-cli sync status
 linknest-cli sync run
 linknest-cli sync enable true
+linknest-cli sync navigation-enable true
 linknest-cli sync auto false
 linknest-cli sync reconnect
 ```
@@ -126,6 +127,8 @@ linknest-cli sync reconnect
 打开网站使用应用 opener；成功打开后保存递增的 `visitCount` 和新的 `lastVisitedAt`。若打开后磁盘保存失败，浏览器仍可能已经打开，请先读取最新状态再决定是否重试。
 
 同步调用应用的 `config_sync` 接口，支持刷新、注册重试和重新连接。`sync run` 立即返回 `accepted: true`，同步在后台继续；通过 `sync status` 查询 `request_running`、`request_action` 和 `last_run` 中的完成结果。运行中的状态查询读取最近一次已检查的状态，不等待长时间同步；其他导航命令仍可使用。`accepted` 表示任务已接收，最终同步成功与否以 `last_run` 为准。
+
+`sync enable` 控制偏好，`sync navigation-enable` 独立控制导航列表。`sync status` 顶层保留偏好状态，`navigation` 字段为分类、分组、网站列表状态；`sync auto` 设置本应用两个项目的自动参与，`sync run` 只启动一次本应用范围的同步。自启动、快捷键及窗口状态不随导航列表同步。单项导航同步上限为 1 MiB，超限不截断数据。
 
 其他同步控制请求最多等待 18 秒；超时不代表操作没有执行，可查询状态后再决定是否重试。同一时间只允许一个同步控制请求，状态查询始终可用。
 

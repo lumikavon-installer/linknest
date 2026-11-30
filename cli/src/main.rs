@@ -1,5 +1,5 @@
-//! Standalone client: deliberately does not import linknest_lib or Tauri.
-#[path = "../ipc_client.rs"]
+//! Standalone client: deliberately does not import the GUI crate or Tauri.
+#[path = "../../src-tauri/src/ipc_client.rs"]
 mod ipc_client;
 
 use ipc_client::{ApiError, Request};
@@ -28,7 +28,8 @@ Usage: linknest-cli [--socket PATH] COMMAND [OPTIONS]
   settings get|update JSON        Read or patch settings, including system preferences
   window show|hide|toggle         Control the running application window
   sync status|run|reconnect       Read/run sync or reconnect its configured backend
-  sync enable true|false         Enable/disable synchronization
+  sync enable true|false         Enable/disable preference synchronization
+  sync navigation-enable BOOL    Enable/disable categories, groups and websites sync
   sync auto true|false           Enable/disable automatic synchronization
   request METHOD [JSON]          Send a protocol method with an optional params object
 
@@ -328,8 +329,8 @@ fn build(arguments: &mut Arguments) -> Result<Request, String> {
             arity(words, 2, "sync status|run|reconnect")?;
             (format!("sync.{second}"), json!({}))
         }
-        "sync" if ["enable", "auto"].contains(&second) => {
-            arity(words, 3, "sync enable|auto true|false")?;
+        "sync" if ["enable", "navigation-enable", "auto"].contains(&second) => {
+            arity(words, 3, "sync enable|navigation-enable|auto true|false")?;
             (
                 format!("sync.{second}"),
                 json!({"enabled":parse_bool(&words[2])?}),

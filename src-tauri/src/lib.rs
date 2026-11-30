@@ -1,7 +1,11 @@
 mod config_sync;
 mod ipc;
 mod model;
+mod starter;
 mod storage;
+mod window_state;
+
+use window_state::{show as show_main_window, toggle as toggle_main_window};
 
 use serde_json::Value;
 use std::{path::PathBuf, sync::Mutex};
@@ -90,6 +94,9 @@ fn storage_warning(state: State<'_, StorageState>) -> Result<Option<String>, Str
 
 #[tauri::command]
 fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    if std::env::var_os("LINKNEST_DATA_DIR").is_some() {
+        return Ok(());
+    }
     let manager = app.autolaunch();
     if enabled {
         manager.enable().map_err(|error| error.to_string())
@@ -101,6 +108,11 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
+}
+
+#[tauri::command]
+fn hide_main_window(app: AppHandle) -> Result<(), String> {
+    window_state::hide(&app)
 }
 
 /// Toggle the WebView2 inspector. Only compiled in debug builds, matching
@@ -226,31 +238,6 @@ fn startup_flags(app: &AppHandle) -> (bool, bool) {
     (read("silentStart"), read("autoStart"))
 }
 
-fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        clamp_to_work_area(app, &window);
-        let _ = window.show();
-        let _ = window.unminimize();
-        // A hidden window can report no monitor, so re-clamp once visible.
-        clamp_to_work_area(app, &window);
-        let _ = window.set_focus();
-    }
-}
-
-/// Hide the focused window, or bring a hidden/background/minimized one forward.
-fn toggle_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let visible = window.is_visible().unwrap_or(false);
-        let minimized = window.is_minimized().unwrap_or(false);
-        let focused = window.is_focused().unwrap_or(false);
-        if visible && !minimized && focused {
-            let _ = window.hide();
-        } else {
-            show_main_window(app);
-        }
-    }
-}
-
 fn register_toggle_shortcut(app: &AppHandle, value: &str) -> Result<(), String> {
     let manager = app.global_shortcut();
     if manager.is_registered(value) {
@@ -331,18 +318,18 @@ fn saved_toggle_shortcut(app: &AppHandle) -> String {
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "tray-show", "显示主窗口", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "tray-hide", "隐藏主窗口", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "tray-quit", "退出拾页", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "退出我的导航", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&show, &hide, &separator, &quit])?;
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("拾页 LinkNest")
+        .tooltip("我的导航 LinkNest")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_main_window(app),
             "tray-hide" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
+                if let Err(error) = window_state::hide(app) {
+                    eprintln!("无法隐藏窗口：{error}");
                 }
             }
             "tray-quit" => {
@@ -368,53 +355,12 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn clamp_to_work_area(app: &AppHandle, window: &tauri::WebviewWindow) {
-    // A fixed logical size (1280x840) can exceed the physical screen on a
-    // 150%/200% display. Compute everything in physical pixels against the
-    // monitor work area, then place the window fully inside it. Calling
-    // center() alone can leave the window partly off-screen because the
-    // configured size is interpreted in logical units.
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten())
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else {
-        return;
-    };
-    let scale = monitor.scale_factor();
-    let work = monitor.work_area();
-    let work_width = work.size.width as f64;
-    let work_height = work.size.height as f64;
-    let margin = 12.0 * scale;
-    let min_width = 720.0 * scale;
-    let min_height = 560.0 * scale;
-    let width = (1280.0 * scale)
-        .min(work_width - margin * 2.0)
-        .max(min_width);
-    let height = (840.0 * scale)
-        .min(work_height - margin * 2.0)
-        .max(min_height);
-    let x = work.position.x + ((work_width - width) / 2.0).round() as i32;
-    let y = work.position.y + ((work_height - height) / 2.0).round() as i32;
-    let _ = window.set_size(tauri::PhysicalSize::new(
-        width.round() as u32,
-        height.round() as u32,
-    ));
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        show_main_window(app);
     }));
 
     builder
@@ -429,9 +375,21 @@ pub fn run() {
         .manage(StorageState::default())
         .setup(|app| {
             let handle = app.handle().clone();
-            if let Some(window) = app.get_webview_window("main") {
-                clamp_to_work_area(&handle, &window);
+            {
+                let state = handle.state::<StorageState>();
+                let mut warning = state.inner.lock().map_err(|_| "数据锁异常")?;
+                if let Some(migration) = starter::migrate(&directory(&handle)?)? {
+                    *warning = migration.warning;
+                    if migration.changed {
+                        let notice = "已清理未修改的默认示例，使用或编辑过的内容已保留。清理前完整备份为 navigation.before-default-cleanup.json。";
+                        *warning = Some(match warning.take() {
+                            Some(previous) => format!("{previous} {notice}"),
+                            None => notice.into(),
+                        });
+                    }
+                }
             }
+            window_state::setup(&handle)?;
             let tray_ready = match setup_tray(app) {
                 Ok(()) => true,
                 Err(error) => {
@@ -440,13 +398,7 @@ pub fn run() {
                 }
             };
             let (silent_start, auto_start) = startup_flags(&handle);
-            let autolaunch = handle.autolaunch();
-            let result = if auto_start {
-                autolaunch.enable()
-            } else {
-                autolaunch.disable()
-            };
-            if let Err(error) = result {
+            if let Err(error) = set_autostart(handle.clone(), auto_start) {
                 eprintln!("无法同步开机自启动状态：{error}");
             }
             let shortcut = saved_toggle_shortcut(&handle);
@@ -462,6 +414,8 @@ pub fn run() {
             }
             if !silent_start || !tray_ready {
                 show_main_window(&handle);
+            } else if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.hide();
             }
             config_sync::start(&handle);
             match ipc::start(&handle) {
@@ -473,6 +427,18 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Moved(_)
+                        | tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::CloseRequested { .. }
+                )
+            {
+                window_state::record(window.app_handle());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             config_sync::config_sync,
             load_data,
@@ -483,12 +449,14 @@ pub fn run() {
             set_toggle_shortcut,
             set_toggle_shortcut_paused,
             quit_app,
+            hide_main_window,
             toggle_devtools
         ])
         .build(tauri::generate_context!())
-        .expect("无法启动拾页 LinkNest")
+        .expect("无法启动我的导航 LinkNest")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                window_state::save(app);
                 ipc::stop(app);
                 config_sync::stop(app);
             }

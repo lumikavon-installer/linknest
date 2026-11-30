@@ -46,6 +46,11 @@ pub fn check_private_endpoint(path: &std::path::Path) -> Result<()> {
 pub trait ConfigAdapter: Send + Sync + 'static {
     fn read(&self) -> Result<Value>;
     fn apply(&self, value: Value, expected_sha256: &str) -> Result<()>;
+    /// Existing user records may have a version before their first registration.
+    /// Unversioned defaults retain the epoch timestamp.
+    fn initial_updated_at(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct SyncOptions {
@@ -95,6 +100,34 @@ pub fn start(options: SyncOptions, adapter: Arc<dyn ConfigAdapter>) -> Result<Sy
         transport::manager_paths().ok(),
         OBSERVE_INTERVAL,
     )
+}
+
+/// Use a dedicated local manager, including isolated integration-test fixtures.
+pub fn start_with_manager_directory(
+    options: SyncOptions,
+    adapter: Arc<dyn ConfigAdapter>,
+    directory: &std::path::Path,
+) -> Result<SyncHandle> {
+    start_at(
+        options,
+        adapter,
+        Some(manager_paths_in(directory)?),
+        OBSERVE_INTERVAL,
+    )
+}
+
+fn manager_paths_in(directory: &std::path::Path) -> Result<transport::ManagerPaths> {
+    if !directory.is_absolute() {
+        return Err(err("SYNC_CONFIG"));
+    }
+    Ok(transport::ManagerPaths {
+        socket: directory.join("agent.sock"),
+        token: directory.join("agent.token"),
+    })
+}
+
+pub fn manager_status_with_directory(directory: &std::path::Path) -> Value {
+    manager_status_at(manager_paths_in(directory))
 }
 
 /// Authenticated, bounded local probe. Never returns the manager's token or config.

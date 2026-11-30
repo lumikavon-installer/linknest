@@ -1,4 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "bundle": { "targets": ["deb", "appimage"] }
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "linux": {
+      "deb": { "files": { "/usr/local/bin/linknest-cli": "target/release/linknest-cli" } },
+      "rpm": { "files": { "/usr/local/bin/linknest-cli": "target/release/linknest-cli" } }
+    }
+  }
 }

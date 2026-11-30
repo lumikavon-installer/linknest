@@ -12,9 +12,12 @@ import {
   type AppData,
 } from "./model";
 import { conflictMessage, rebaseAppData } from "./rebase";
+import { cleanupLegacyStarter } from "./starter";
 
 const STORAGE_KEY = "linknest:data:v1";
 const BACKUP_KEY = "linknest:data:backup:v1";
+const DEFAULT_CLEANUP_KEY = "linknest:defaults-cleaned:v1";
+const DEFAULT_CLEANUP_BACKUP_KEY = "linknest:data:before-default-cleanup:v1";
 let saving: Promise<void> = Promise.resolve();
 let latestSaveResult: Promise<void> = saving;
 let browserStorageLoaded = false;
@@ -62,8 +65,8 @@ export function refreshAppData(
       draft && before === null && remote
         ? { data: draft, conflicts: ["初始导航"] }
         : draft && before && remote
-        ? rebaseAppData(draft, before, remote)
-        : { data: remote ?? draft, conflicts: [] as string[] };
+          ? rebaseAppData(draft, before, remote)
+          : { data: remote ?? draft, conflicts: [] as string[] };
     if (generation === nativeGeneration && !merged.conflicts.length)
       nativeBase = { data: remote && structuredClone(remote) };
     return merged;
@@ -114,6 +117,49 @@ function decodeBackup(text: string): AppData {
   return parseAppData(value);
 }
 
+// All cooperating browser windows serialize storage writes. The snapshot check
+// also catches an older window that does not participate in this lock.
+function withBrowserStorageLock<T>(task: () => T): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks)
+    return navigator.locks.request("linknest:data:v1", async () => task());
+  return Promise.resolve().then(task);
+}
+
+function migrateBrowserDefaults(data: AppData, original: string): AppData {
+  if (window.localStorage.getItem(DEFAULT_CLEANUP_KEY) !== null) return data;
+  // Compare the source fields before validation trims text or normalizes URLs.
+  const cleaned = cleanupLegacyStarter(
+    JSON.parse(original.replace(/^\uFEFF/u, "")) as AppData,
+  );
+  const changed =
+    cleaned.categories.length !== data.categories.length ||
+    cleaned.groups.length !== data.groups.length ||
+    cleaned.websites.length !== data.websites.length;
+  if (changed) {
+    if (typeof navigator === "undefined" || !navigator.locks)
+      throw new Error(
+        "浏览器不支持安全清理所需的存储锁，请使用新版浏览器或桌面版。原数据已保留",
+      );
+    const backup = window.localStorage.getItem(DEFAULT_CLEANUP_BACKUP_KEY);
+    if (backup === null)
+      window.localStorage.setItem(DEFAULT_CLEANUP_BACKUP_KEY, original);
+    else if (backup !== original)
+      throw new Error(
+        "清理前备份已存在且与当前导航不同，已停止清理并保留两份原数据",
+      );
+    if (window.localStorage.getItem(STORAGE_KEY) !== original)
+      throw new Error("导航已在其他窗口更新，请刷新页面后再清理默认内容");
+    const result = parseAppData(cleaned);
+    const serialized = JSON.stringify(result);
+    window.localStorage.setItem(STORAGE_KEY, serialized);
+    lastBrowserSnapshot = serialized;
+    window.localStorage.setItem(DEFAULT_CLEANUP_KEY, "1");
+    return result;
+  }
+  window.localStorage.setItem(DEFAULT_CLEANUP_KEY, "1");
+  return data;
+}
+
 export async function loadAppData(): Promise<AppData | null> {
   if (isDesktop()) {
     try {
@@ -126,6 +172,10 @@ export async function loadAppData(): Promise<AppData | null> {
       throw new Error(`无法读取本地导航：${errorText(error)}`);
     }
   }
+  return withBrowserStorageLock(() => loadBrowserData());
+}
+
+function loadBrowserData(): AppData | null {
   let primary: string | null;
   let backup: string | null;
   try {
@@ -139,12 +189,31 @@ export async function loadAppData(): Promise<AppData | null> {
   lastBrowserSnapshot = primary;
   browserStorageLoaded = true;
   browserStorageWarning = null;
-  if (primary === null && backup === null) return null;
-  if (primary !== null) {
+  if (primary === null && backup === null) {
     try {
-      return decodeBackup(primary);
+      window.localStorage.setItem(DEFAULT_CLEANUP_KEY, "1");
+    } catch (error) {
+      throw new Error(
+        `无法记录默认内容清理状态，原数据已保留：${errorText(error)}`,
+      );
+    }
+    return null;
+  }
+  if (primary !== null) {
+    let data: AppData | undefined;
+    try {
+      data = decodeBackup(primary);
     } catch {
       /* Keep the original text untouched; try the prior known-good snapshot. */
+    }
+    if (data) {
+      try {
+        return migrateBrowserDefaults(data, primary);
+      } catch (error) {
+        throw new Error(
+          `默认内容清理未完成，原始导航已备份或保留，请重试：${errorText(error)}`,
+        );
+      }
     }
   }
   if (backup !== null) {
@@ -152,6 +221,8 @@ export async function loadAppData(): Promise<AppData | null> {
       const recovered = decodeBackup(backup);
       browserStorageWarning =
         "主数据无法读取，已从上一份有效备份恢复。请检查内容并导出一份备份。";
+      if (window.localStorage.getItem(DEFAULT_CLEANUP_KEY) === null)
+        browserStorageWarning += "默认内容清理将在主数据恢复保存后重试。";
       return recovered;
     } catch {
       /* Report the corruption without replacing it with starter data. */
@@ -222,37 +293,39 @@ export function persistAppData(data: AppData): Promise<AppData> {
         );
       }
     }
-    try {
-      const previous = window.localStorage.getItem(STORAGE_KEY);
-      if (browserStorageLoaded && previous !== lastBrowserSnapshot) {
+    return withBrowserStorageLock(() => {
+      try {
+        const previous = window.localStorage.getItem(STORAGE_KEY);
+        if (browserStorageLoaded && previous !== lastBrowserSnapshot) {
+          throw new Error(
+            "导航已在其他窗口更新，请刷新页面后再编辑，避免覆盖新内容",
+          );
+        }
+        if (previous !== null) {
+          let validPrevious = false;
+          try {
+            decodeBackup(previous);
+            validPrevious = true;
+          } catch {
+            /* Do not replace the recovery backup with damaged data. */
+          }
+          if (validPrevious) window.localStorage.setItem(BACKUP_KEY, previous);
+        }
+        window.localStorage.setItem(STORAGE_KEY, serialized);
+        lastBrowserSnapshot = serialized;
+        browserStorageLoaded = true;
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.startsWith("导航已在其他窗口")
+        )
+          throw error;
         throw new Error(
-          "导航已在其他窗口更新，请刷新页面后再编辑，避免覆盖新内容",
+          `浏览器保存失败，可能已超出存储空间。请先导出备份：${errorText(error)}`,
         );
       }
-      if (previous !== null) {
-        let validPrevious = false;
-        try {
-          decodeBackup(previous);
-          validPrevious = true;
-        } catch {
-          /* Do not replace the recovery backup with damaged data. */
-        }
-        if (validPrevious) window.localStorage.setItem(BACKUP_KEY, previous);
-      }
-      window.localStorage.setItem(STORAGE_KEY, serialized);
-      lastBrowserSnapshot = serialized;
-      browserStorageLoaded = true;
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        error.message.startsWith("导航已在其他窗口")
-      )
-        throw error;
-      throw new Error(
-        `浏览器保存失败，可能已超出存储空间。请先导出备份：${errorText(error)}`,
-      );
-    }
-    return snapshot;
+      return snapshot;
+    });
   });
   // A failed save is returned to its caller, but does not permanently poison the queue.
   latestSaveResult = task.then(() => undefined);

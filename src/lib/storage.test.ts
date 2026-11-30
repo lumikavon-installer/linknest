@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createInitialData } from './seed';
+import { createExampleData } from '../test/fixtures';
 
 const native = vi.hoisted(() => ({ enabled: false, invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => native.enabled, invoke: native.invoke }));
@@ -9,6 +9,8 @@ vi.mock('@tauri-apps/plugin-fs', () => ({ readTextFile: vi.fn(), writeTextFile: 
 
 const mainKey = 'linknest:data:v1';
 const backupKey = 'linknest:data:backup:v1';
+const cleanupKey = 'linknest:defaults-cleaned:v1';
+const cleanupBackupKey = 'linknest:data:before-default-cleanup:v1';
 let values: Map<string, string>;
 let storage: { getItem: ReturnType<typeof vi.fn>; setItem: ReturnType<typeof vi.fn> };
 
@@ -17,6 +19,8 @@ beforeEach(() => {
   native.enabled = false;
   native.invoke.mockReset();
   values = new Map();
+  // Existing persistence tests model a profile that already completed migration.
+  values.set(cleanupKey, '1');
   storage = {
     getItem: vi.fn((key: string) => values.get(key) ?? null),
     setItem: vi.fn((key: string, value: string) => { values.set(key, value); }),
@@ -29,11 +33,12 @@ describe('browser persistence and recovery', () => {
   it('returns null only when both primary data and backup are absent', async () => {
     const platform = await import('./platform');
     await expect(platform.loadAppData()).resolves.toBeNull();
-    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.setItem).toHaveBeenCalledWith(cleanupKey, '1');
+    expect(values.has(mainKey)).toBe(false);
   });
   it('keeps a known-good prior snapshot when saving', async () => {
     const platform = await import('./platform');
-    const initial = createInitialData();
+    const initial = createExampleData();
     const original = JSON.stringify(initial);
     values.set(mainKey, original);
     await platform.loadAppData();
@@ -45,7 +50,7 @@ describe('browser persistence and recovery', () => {
   it('recovers a valid backup and reports recovery without overwriting the damaged original', async () => {
     const platform = await import('./platform');
     values.set(mainKey, '{broken');
-    values.set(backupKey, JSON.stringify(createInitialData()));
+    values.set(backupKey, JSON.stringify(createExampleData()));
     const recovered = await platform.loadAppData();
     expect(recovered?.categories[0].name).toBe('工作台');
     await expect(platform.getStorageWarning()).resolves.toContain('恢复');
@@ -62,7 +67,7 @@ describe('browser persistence and recovery', () => {
   });
   it('leaves the primary intact when a storage write fails and permits a later retry', async () => {
     const platform = await import('./platform');
-    const initial = createInitialData();
+    const initial = createExampleData();
     const original = JSON.stringify(initial);
     values.set(mainKey, original);
     await platform.loadAppData();
@@ -80,10 +85,10 @@ describe('browser persistence and recovery', () => {
   });
   it('rejects a stale browser window rather than overwriting another window’s changes', async () => {
     const platform = await import('./platform');
-    const initial = createInitialData();
+    const initial = createExampleData();
     values.set(mainKey, JSON.stringify(initial));
     await platform.loadAppData();
-    const external = createInitialData();
+    const external = createExampleData();
     external.websites[0].title = '另一窗口的新名称';
     const externalText = JSON.stringify(external);
     values.set(mainKey, externalText);
@@ -92,9 +97,148 @@ describe('browser persistence and recovery', () => {
   });
 });
 
+describe('one-time browser default cleanup', () => {
+  beforeEach(() => {
+    values.delete(cleanupKey);
+    vi.stubGlobal('navigator', { locks: { request: vi.fn(async (_name: string, task: () => unknown) => task()) } });
+  });
+
+  it('backs up the complete original, preserves settings and keeps the automatic backup untouched', async () => {
+    const data = createExampleData();
+    Object.assign(data.settings, { localFutureSetting: { keep: true } });
+    const original = '\uFEFF' + JSON.stringify(data, null, 2);
+    values.set(mainKey, original);
+    values.set(backupKey, 'do not replace this prior backup');
+    const platform = await import('./platform');
+    expect(await platform.loadAppData()).toEqual({ ...data, categories: [], groups: [], websites: [] });
+    expect(values.get(cleanupBackupKey)).toBe(original);
+    expect(values.get(backupKey)).toBe('do not replace this prior backup');
+    expect(values.get(cleanupKey)).toBe('1');
+    expect(JSON.parse(values.get(mainKey)!).settings).toEqual(data.settings);
+  });
+
+  it('protects edits in the raw source before URL and whitespace normalization', async () => {
+    const data = createExampleData();
+    data.websites[0].url = 'https://github.com';
+    data.websites[1].title = ' Figma ';
+    data.websites[2].tags.push('笔记');
+    values.set(mainKey, JSON.stringify(data));
+    const platform = await import('./platform');
+    const loaded = await platform.loadAppData();
+    expect(loaded?.websites.map(item => item.id)).toEqual(['website-1', 'website-2', 'website-3']);
+    expect(loaded?.groups.map(item => item.id)).toEqual(['group-work-frequent']);
+    expect(loaded?.categories.map(item => item.id)).toEqual(['category-work']);
+  });
+
+  it('never cleans again after reload or after importing the old examples', async () => {
+    values.set(mainKey, JSON.stringify(createExampleData()));
+    let platform = await import('./platform');
+    await platform.loadAppData();
+    const originalBackup = values.get(cleanupBackupKey);
+    const imported = createExampleData();
+    await platform.persistAppData(imported);
+    vi.resetModules();
+    platform = await import('./platform');
+    expect(await platform.loadAppData()).toEqual(imported);
+    expect(values.get(cleanupBackupKey)).toBe(originalBackup);
+  });
+
+  it('marks an empty profile without saving examples and protects a later import', async () => {
+    const platform = await import('./platform');
+    expect(await platform.loadAppData()).toBeNull();
+    expect(values.get(cleanupKey)).toBe('1');
+    expect(values.has(mainKey)).toBe(false);
+    expect(values.has(cleanupBackupKey)).toBe(false);
+    const imported = createExampleData();
+    await platform.persistAppData(imported);
+    expect(await platform.loadAppData()).toEqual(imported);
+  });
+
+  it.each([cleanupBackupKey, mainKey])('keeps original data and does not mark completion when writing %s fails', async keyToFail => {
+    const original = JSON.stringify(createExampleData());
+    values.set(mainKey, original);
+    storage.setItem.mockImplementation((key: string, value: string) => {
+      if (key === keyToFail) throw new Error('QuotaExceededError');
+      values.set(key, value);
+    });
+    const platform = await import('./platform');
+    await expect(platform.loadAppData()).rejects.toThrow('清理未完成');
+    expect(values.get(mainKey)).toBe(original);
+    expect(values.has(cleanupKey)).toBe(false);
+    storage.setItem.mockImplementation((key: string, value: string) => { values.set(key, value); });
+    expect((await platform.loadAppData())?.websites).toEqual([]);
+    expect(values.get(cleanupBackupKey)).toBe(original);
+  });
+
+  it('keeps a complete backup if the final completion marker fails and permits a safe retry', async () => {
+    const original = JSON.stringify(createExampleData());
+    values.set(mainKey, original);
+    storage.setItem.mockImplementation((key: string, value: string) => {
+      if (key === cleanupKey) throw new Error('QuotaExceededError');
+      values.set(key, value);
+    });
+    const platform = await import('./platform');
+    await expect(platform.loadAppData()).rejects.toThrow('清理未完成');
+    expect(values.get(cleanupBackupKey)).toBe(original);
+    expect(values.has(cleanupKey)).toBe(false);
+    storage.setItem.mockImplementation((key: string, value: string) => { values.set(key, value); });
+    expect((await platform.loadAppData())?.websites).toEqual([]);
+    expect(values.get(cleanupKey)).toBe('1');
+  });
+
+  it('preserves an existing cleanup backup and reports a conflicting source', async () => {
+    const original = JSON.stringify(createExampleData());
+    values.set(mainKey, original);
+    values.set(cleanupBackupKey, '{damaged prior backup');
+    const platform = await import('./platform');
+    await expect(platform.loadAppData()).rejects.toThrow('备份已存在');
+    expect(values.get(mainKey)).toBe(original);
+    expect(values.get(cleanupBackupKey)).toBe('{damaged prior backup');
+    expect(values.has(cleanupKey)).toBe(false);
+  });
+
+  it('rejects a changed snapshot immediately before saving cleanup', async () => {
+    const original = JSON.stringify(createExampleData());
+    const external = createExampleData();
+    external.websites[0].title = 'Another window changed this';
+    const externalText = JSON.stringify(external);
+    values.set(mainKey, original);
+    storage.setItem.mockImplementation((key: string, value: string) => {
+      values.set(key, value);
+      if (key === cleanupBackupKey) values.set(mainKey, externalText);
+    });
+    const platform = await import('./platform');
+    await expect(platform.loadAppData()).rejects.toThrow('其他窗口');
+    expect(values.get(mainKey)).toBe(externalText);
+    expect(values.has(cleanupKey)).toBe(false);
+  });
+
+  it('defers cleanup during corruption recovery and keeps both original byte strings', async () => {
+    const backup = JSON.stringify(createExampleData());
+    values.set(mainKey, '{broken primary');
+    values.set(backupKey, backup);
+    const platform = await import('./platform');
+    expect((await platform.loadAppData())?.websites).toHaveLength(43);
+    expect(values.get(mainKey)).toBe('{broken primary');
+    expect(values.get(backupKey)).toBe(backup);
+    expect(values.has(cleanupKey)).toBe(false);
+    await expect(platform.getStorageWarning()).resolves.toContain('清理');
+  });
+
+  it('does not modify data when safe cross-window locking is unavailable', async () => {
+    vi.stubGlobal('navigator', {});
+    const original = JSON.stringify(createExampleData());
+    values.set(mainKey, original);
+    const platform = await import('./platform');
+    await expect(platform.loadAppData()).rejects.toThrow('存储锁');
+    expect(values.get(mainKey)).toBe(original);
+    expect(storage.setItem).not.toHaveBeenCalled();
+  });
+});
+
 describe('native persistence queue', () => {
-  function store(write: (data: ReturnType<typeof createInitialData>) => Promise<void> = async () => {}) {
-    let data = createInitialData(), revision = 0;
+  function store(write: (data: ReturnType<typeof createExampleData>) => Promise<void> = async () => {}) {
+    let data = createExampleData(), revision = 0;
     const saves = vi.fn(async (args: {data: typeof data; expectedRevision: string}) => {
       if (args.expectedRevision !== String(revision)) throw 'SYNC_LOCAL_CHANGED';
       await write(args.data);
@@ -109,7 +253,7 @@ describe('native persistence queue', () => {
     const releases: (() => void)[] = [];
     const disk = store(() => new Promise<void>(resolve => releases.push(resolve)));
     const platform = await import('./platform');
-    const data = createInitialData();
+    const data = createExampleData();
     const originalTitle = data.websites[0].title;
     const first = platform.persistAppData(data);
     data.websites[0].title = '第二份快照';
@@ -136,7 +280,7 @@ describe('native persistence queue', () => {
     const releases: (() => void)[] = [];
     const disk = store(() => new Promise<void>(resolve => releases.push(resolve)));
     const platform = await import('./platform');
-    const data = createInitialData();
+    const data = createExampleData();
     const first = platform.persistAppData(data);
     let flushed = false;
     const flush = platform.flushPendingSaves().then(() => { flushed = true; });
@@ -157,7 +301,7 @@ describe('native persistence queue', () => {
     native.enabled = true;
     store(vi.fn().mockRejectedValueOnce('磁盘已满').mockResolvedValue(undefined));
     const platform = await import('./platform');
-    const data = createInitialData();
+    const data = createExampleData();
     await expect(platform.persistAppData(data)).rejects.toThrow('磁盘已满');
     await expect(platform.flushPendingSaves()).rejects.toThrow('磁盘已满');
     await platform.persistAppData(data);
@@ -168,7 +312,7 @@ describe('native persistence queue', () => {
     let rejectFirst: (error: string) => void = () => undefined;
     const disk = store(vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectFirst = reject; })).mockResolvedValue(undefined));
     const platform = await import('./platform');
-    const data = createInitialData();
+    const data = createExampleData();
     const first = platform.persistAppData(data);
     const firstAssertion = expect(first).rejects.toThrow('第一次失败');
     const flush = platform.flushPendingSaves();
@@ -240,7 +384,7 @@ describe('native persistence queue', () => {
     native.invoke.mockResolvedValueOnce({ data: null, revision: 'missing' });
     const platform = await import('./platform');
     await expect(platform.loadAppData()).resolves.toBeNull();
-    const draft = createInitialData();
+    const draft = createExampleData();
     draft.websites[0].title = 'Unsaved first-run draft';
     const remote = structuredClone(disk.read());
     remote.websites[0].title = 'CLI created first';

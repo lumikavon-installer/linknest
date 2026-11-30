@@ -5,10 +5,26 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub struct Bridge {
-    handle: Mutex<Result<SyncHandle, String>>,
+    handles: Mutex<Handles>,
     status: Mutex<Value>,
 }
-struct Adapter(AppHandle);
+
+#[derive(Clone)]
+struct Handles {
+    preferences: Result<SyncHandle, String>,
+    navigation: Result<SyncHandle, String>,
+}
+
+#[derive(Clone, Copy)]
+enum Content {
+    Preferences,
+    Navigation,
+}
+
+struct Adapter {
+    app: AppHandle,
+    content: Content,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,55 +66,159 @@ pub fn apply(directory: &std::path::Path, value: Value, expected: &str) -> Resul
     crate::storage::save(directory, data.clone()).map_err(|_| "SYNC_CONFIG")?;
     Ok(data)
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Navigation {
+    schema_version: u32,
+    categories: Vec<Value>,
+    groups: Vec<Value>,
+    websites: Vec<Value>,
+}
+
+fn validate_navigation(value: Value) -> Result<Value, String> {
+    let snapshot: Navigation = serde_json::from_value(value).map_err(|_| "SYNC_CONFIG")?;
+    let mut document = serde_json::to_value(snapshot).map_err(|_| "SYNC_CONFIG")?;
+    document["settings"] = default_document()["settings"].clone();
+    let mut clean = crate::model::validate(document).map_err(|_| "SYNC_CONFIG")?;
+    clean
+        .as_object_mut()
+        .ok_or("SYNC_CONFIG")?
+        .remove("settings");
+    Ok(clean)
+}
+
+pub(crate) fn navigation(data: &Value) -> Result<Value, String> {
+    validate_navigation(json!({
+        "schemaVersion":data["schemaVersion"], "categories":data["categories"],
+        "groups":data["groups"], "websites":data["websites"],
+    }))
+}
+
+pub(crate) fn apply_navigation(
+    directory: &std::path::Path,
+    value: Value,
+    expected: &str,
+) -> Result<Value, String> {
+    let value = validate_navigation(value)?;
+    let mut current = crate::storage::load(directory)
+        .map_err(|_| "SYNC_CONFIG")?
+        .data
+        .unwrap_or_else(default_document);
+    if ai_config_sync::digest(&navigation(&current)?)? != expected {
+        return Err("SYNC_LOCAL_CHANGED".into());
+    }
+    for key in ["categories", "groups", "websites"] {
+        current[key] = value[key].clone();
+    }
+    crate::storage::save(directory, current.clone()).map_err(|_| "SYNC_CONFIG")?;
+    Ok(current)
+}
+
 impl ConfigAdapter for Adapter {
     fn read(&self) -> Result<Value, String> {
-        let state = self.0.state::<crate::StorageState>();
+        let state = self.app.state::<crate::StorageState>();
         let _lock = state.inner.lock().map_err(|_| "SYNC_CONFIG")?;
-        let data = crate::storage::load(&crate::directory(&self.0).map_err(|_| "SYNC_CONFIG")?)
+        let data = crate::storage::load(&crate::directory(&self.app).map_err(|_| "SYNC_CONFIG")?)
             .map_err(|_| "SYNC_CONFIG")?
             .data
             .unwrap_or_else(default_document);
-        portable(&data)
+        match self.content {
+            Content::Preferences => portable(&data),
+            Content::Navigation => navigation(&data),
+        }
     }
     fn apply(&self, value: Value, expected: &str) -> Result<(), String> {
-        let state = self.0.state::<crate::StorageState>();
+        let state = self.app.state::<crate::StorageState>();
         let _lock = state.inner.lock().map_err(|_| "SYNC_CONFIG")?;
-        apply(
-            &crate::directory(&self.0).map_err(|_| "SYNC_CONFIG")?,
-            value,
-            expected,
-        )?;
-        let _ = self.0.emit("linknest://settings-changed", ());
+        let directory = crate::directory(&self.app).map_err(|_| "SYNC_CONFIG")?;
+        let event = match self.content {
+            Content::Preferences => {
+                apply(&directory, value, expected)?;
+                "linknest://settings-changed"
+            }
+            Content::Navigation => {
+                apply_navigation(&directory, value, expected)?;
+                "linknest://data-changed"
+            }
+        };
+        drop(_lock);
+        let _ = self.app.emit(event, ());
         Ok(())
+    }
+
+    fn initial_updated_at(&self) -> Option<String> {
+        if !matches!(self.content, Content::Navigation) {
+            return None;
+        }
+        let data = self.read().ok()?;
+        if ["categories", "groups", "websites"]
+            .iter()
+            .all(|key| data[*key].as_array().is_some_and(Vec::is_empty))
+        {
+            return None;
+        }
+        let modified = std::fs::metadata(
+            crate::directory(&self.app)
+                .ok()?
+                .join(crate::storage::DATA_FILENAME),
+        )
+        .ok()?
+        .modified()
+        .ok()?;
+        Some(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339())
     }
 }
 fn default_document() -> Value {
     json!({"schemaVersion":1,"categories":[],"groups":[],"websites":[],"settings":{"theme":"light","view":"grid","density":"comfortable","confirmBeforeDelete":true,"autoStart":false,"silentStart":false,"closeToTray":false,"toggleShortcut":"Alt+Shift+B"}})
 }
-fn connect(app: &AppHandle) -> Result<SyncHandle, String> {
+fn connect(app: &AppHandle, content: Content) -> Result<SyncHandle, String> {
     crate::directory(app)
         .map_err(|_| "SYNC_CONFIG".to_string())
         .and_then(|directory| {
-            ai_config_sync::start(
-                SyncOptions {
-                    app_id: "linknest".into(),
-                    app_name: "LinkNest".into(),
-                    config_id: "preferences".into(),
-                    label: "偏好设置".into(),
-                    state_dir: directory,
-                },
-                Arc::new(Adapter(app.clone())),
-            )
+            let (config_id, label) = match content {
+                Content::Preferences => ("preferences", "偏好设置"),
+                Content::Navigation => ("navigation", "分类、分组与网站"),
+            };
+            let options = SyncOptions {
+                app_id: "linknest".into(),
+                app_name: "我的导航".into(),
+                config_id: config_id.into(),
+                label: label.into(),
+                state_dir: directory,
+            };
+            let adapter = Arc::new(Adapter {
+                app: app.clone(),
+                content,
+            });
+            match std::env::var_os("LINKNEST_SYNC_MANAGER_DIR") {
+                Some(directory) => ai_config_sync::start_with_manager_directory(
+                    options,
+                    adapter,
+                    std::path::Path::new(&directory),
+                ),
+                None => ai_config_sync::start(options, adapter),
+            }
         })
 }
+
+fn unavailable(code: &str) -> Value {
+    json!({"registered":false, "enabled":false, "auto_sync":false,
+        "manager_auto_sync":false, "running":false, "last_synced_at":null, "error_code":code})
+}
+
 pub fn start(app: &AppHandle) {
     app.manage(Bridge {
-        handle: Mutex::new(connect(app)),
+        handles: Mutex::new(Handles {
+            preferences: connect(app, Content::Preferences),
+            navigation: connect(app, Content::Navigation),
+        }),
         status: Mutex::new(json!({
             "registered":false, "enabled":false, "auto_sync":false,
             "manager_auto_sync":false, "running":false, "last_synced_at":null,
             "error_code":"AGENT_UNAVAILABLE", "manager_running":false,
             "connection_error":null, "checked_at":null, "endpoint":null,
+            "navigation":unavailable("AGENT_UNAVAILABLE"),
         })),
     });
     let app = app.clone();
@@ -110,20 +230,22 @@ pub fn start(app: &AppHandle) {
 }
 pub fn local_changed(app: &AppHandle) {
     if let Some(state) = app.try_state::<Bridge>() {
-        let sync = state
-            .handle
-            .lock()
-            .ok()
-            .and_then(|s| s.as_ref().ok().cloned());
-        if let Some(sync) = sync {
-            let _ = sync.local_changed();
+        let handles = state.handles.lock().ok().map(|handles| handles.clone());
+        if let Some(handles) = handles {
+            for sync in [handles.preferences, handles.navigation]
+                .into_iter()
+                .flatten()
+            {
+                let _ = sync.local_changed();
+            }
         }
     }
 }
 pub fn stop(app: &AppHandle) {
     if let Some(state) = app.try_state::<Bridge>() {
-        if let Ok(mut sync) = state.handle.lock() {
-            *sync = Err("SYNC_CONFIG".into());
+        if let Ok(mut handles) = state.handles.lock() {
+            handles.preferences = Err("SYNC_CONFIG".into());
+            handles.navigation = Err("SYNC_CONFIG".into());
         }
     }
 }
@@ -143,30 +265,81 @@ pub(crate) fn execute(
     action: &str,
     enabled: Option<bool>,
 ) -> Result<Value, String> {
-    let connection = ai_config_sync::manager_status();
-    let state = app.state::<Bridge>();
-    let sync = {
-        let mut bridge = state.handle.lock().map_err(|_| "SYNC_CONFIG")?;
-        if action == "reconnect" && bridge.is_err() {
-            *bridge = connect(app);
+    let connection = match std::env::var_os("LINKNEST_SYNC_MANAGER_DIR") {
+        Some(directory) => {
+            ai_config_sync::manager_status_with_directory(std::path::Path::new(&directory))
         }
-        bridge.clone()
+        None => ai_config_sync::manager_status(),
     };
-    let mut status = match sync {
-        Ok(sync) => match action {
-            "status" | "reconnect" => sync.status()?,
-            "run" => sync.sync_now()?,
-            "enable" => sync.set_enabled(enabled.ok_or("SYNC_CONFIG")?)?,
-            "auto" => sync.set_auto_sync(enabled.ok_or("SYNC_CONFIG")?)?,
-            _ => return Err("SYNC_CONFIG".into()),
-        },
-        Err(code) if matches!(action, "status" | "reconnect") => json!({
-            "registered":false, "enabled":false, "auto_sync":false,
-            "manager_auto_sync":false, "running":false,
-            "last_synced_at":null, "error_code":code,
-        }),
-        Err(code) => return Err(code),
+    let state = app.state::<Bridge>();
+    let handles = {
+        let mut handles = state.handles.lock().map_err(|_| "SYNC_CONFIG")?;
+        if action == "reconnect" {
+            if handles.preferences.is_err() {
+                handles.preferences = connect(app, Content::Preferences);
+            }
+            if handles.navigation.is_err() {
+                handles.navigation = connect(app, Content::Navigation);
+            }
+        }
+        handles.clone()
     };
+    fn status(sync: &Result<SyncHandle, String>) -> Value {
+        match sync {
+            Ok(sync) => sync.status().unwrap_or_else(|code| unavailable(&code)),
+            Err(code) => unavailable(code),
+        }
+    }
+    // Both items must be registered before any application-scoped operation.
+    let mut preferences = status(&handles.preferences);
+    let mut navigation_status = status(&handles.navigation);
+    let application = || {
+        handles
+            .preferences
+            .as_ref()
+            .or(handles.navigation.as_ref())
+            .cloned()
+    };
+    match action {
+        "status" | "reconnect" => {}
+        "enable" => {
+            handles
+                .preferences
+                .as_ref()
+                .map_err(Clone::clone)?
+                .set_enabled(enabled.ok_or("SYNC_CONFIG")?)?;
+        }
+        "navigation-enable" => {
+            handles
+                .navigation
+                .as_ref()
+                .map_err(Clone::clone)?
+                .set_enabled(enabled.ok_or("SYNC_CONFIG")?)?;
+        }
+        "run" => {
+            application()?.sync_now()?;
+        }
+        "auto" => {
+            application()?.set_auto_sync(enabled.ok_or("SYNC_CONFIG")?)?;
+        }
+        _ => return Err("SYNC_CONFIG".into()),
+    }
+    if !matches!(action, "status" | "reconnect") {
+        preferences = status(&handles.preferences);
+        navigation_status = status(&handles.navigation);
+    }
+    if let Ok(data) = (Adapter {
+        app: app.clone(),
+        content: Content::Navigation,
+    })
+    .read()
+    {
+        if ai_config_sync::digest(&data).is_err_and(|code| code == "SYNC_FILE_TOO_LARGE") {
+            navigation_status["error_code"] = json!("SYNC_FILE_TOO_LARGE");
+        }
+    }
+    let mut status = preferences;
+    status["navigation"] = navigation_status;
     status
         .as_object_mut()
         .ok_or("SYNC_CONFIG")?
@@ -182,6 +355,10 @@ pub(crate) fn cached_status(app: &AppHandle) -> Result<Value, String> {
         .map(|status| status.clone())
         .map_err(|_| "SYNC_CONFIG".into())
 }
+
+#[cfg(test)]
+#[path = "sync_integration_tests.rs"]
+mod integration_tests;
 
 #[cfg(test)]
 mod tests {
@@ -223,6 +400,98 @@ mod tests {
         assert_eq!(
             crate::storage::load(dir.path()).unwrap().data.unwrap(),
             saved
+        );
+    }
+
+    #[test]
+    fn navigation_applies_the_complete_tree_without_changing_local_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut data = crate::model::fixture();
+        data["settings"]["autoStart"] = json!(true);
+        data["settings"]["toggleShortcut"] = json!("Alt+Shift+N");
+        data["settings"]["futureLocalPreference"] = json!("keep");
+        crate::storage::save(directory.path(), data.clone()).unwrap();
+        let snapshot = navigation(&data).unwrap();
+        assert!(snapshot.get("settings").is_none());
+        let expected = ai_config_sync::digest(&snapshot).unwrap();
+        let empty = navigation(&default_document()).unwrap();
+        let saved = apply_navigation(directory.path(), empty, &expected).unwrap();
+        assert_eq!(saved["categories"], json!([]));
+        assert_eq!(saved["groups"], json!([]));
+        assert_eq!(saved["websites"], json!([]));
+        assert_eq!(saved["settings"], data["settings"]);
+        assert_eq!(
+            crate::storage::load(directory.path())
+                .unwrap()
+                .data
+                .unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn navigation_rejects_invalid_graphs_and_stale_edits_but_keeps_new_preferences() {
+        let directory = tempfile::tempdir().unwrap();
+        let data = crate::model::fixture();
+        crate::storage::save(directory.path(), data.clone()).unwrap();
+        let snapshot = navigation(&data).unwrap();
+        let expected = ai_config_sync::digest(&snapshot).unwrap();
+        let mut invalid = snapshot.clone();
+        invalid["groups"] = json!([]);
+        assert_eq!(
+            apply_navigation(directory.path(), invalid, &expected).unwrap_err(),
+            "SYNC_CONFIG"
+        );
+        let mut invalid = snapshot.clone();
+        invalid["settings"] = json!({"autoStart":true});
+        assert_eq!(
+            apply_navigation(directory.path(), invalid, &expected).unwrap_err(),
+            "SYNC_CONFIG"
+        );
+        let mut edited = data.clone();
+        edited["websites"][0]["title"] = json!("本机编辑");
+        crate::storage::save(directory.path(), edited.clone()).unwrap();
+        assert_eq!(
+            apply_navigation(directory.path(), snapshot.clone(), &expected).unwrap_err(),
+            "SYNC_LOCAL_CHANGED"
+        );
+        assert_eq!(
+            crate::storage::load(directory.path())
+                .unwrap()
+                .data
+                .unwrap(),
+            edited
+        );
+
+        let mut preferences_only = data.clone();
+        preferences_only["settings"]["theme"] = json!("dark");
+        crate::storage::save(directory.path(), preferences_only.clone()).unwrap();
+        let mut incoming = snapshot;
+        incoming["websites"][0]["description"] = json!("来自同步");
+        let saved = apply_navigation(directory.path(), incoming, &expected).unwrap();
+        assert_eq!(saved["settings"], preferences_only["settings"]);
+        assert_eq!(saved["websites"][0]["description"], "来自同步");
+    }
+
+    #[test]
+    fn navigation_sync_does_not_truncate_large_local_collections() {
+        let mut document = crate::model::fixture();
+        let website = document["websites"][0].clone();
+        document["websites"] = Value::Array(
+            (0..1_200)
+                .map(|index| {
+                    let mut item = website.clone();
+                    item["id"] = json!(format!("large-{index}"));
+                    item["description"] = json!("x".repeat(1_000));
+                    item
+                })
+                .collect(),
+        );
+        let snapshot = navigation(&document).unwrap();
+        assert_eq!(snapshot["websites"].as_array().unwrap().len(), 1_200);
+        assert_eq!(
+            ai_config_sync::digest(&snapshot).unwrap_err(),
+            "SYNC_FILE_TOO_LARGE"
         );
     }
 }

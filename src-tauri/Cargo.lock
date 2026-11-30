@@ -2071,9 +2071,10 @@ dependencies = [
 
 [[package]]
 name = "linknest"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "ai-config-sync",
+ "base64 0.22.1",
  "chrono",
  "serde",
  "serde_json",

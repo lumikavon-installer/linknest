@@ -9,5 +9,6 @@ src-tauri/gen/
 .DS_Store
 test-results/
 src-tauri/binaries/
+src-tauri/resources/linknest-cli.bin
 release-assets/
 *.log

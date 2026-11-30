@@ -1,6 +1,83 @@
 # 验证记录
 
-当前版本：1.1.0。记录日期：2026-11-16。
+当前版本：1.3.1。记录日期：2026-11-17。
+
+## 1.3.1 LINK 文字图标统一
+
+- 统一矢量源为 `src-tauri/icons/icon.svg`，用几何轮廓直接绘制两行 LINK 字母，不依赖系统字体。前端所有应用标识及 favicon 直接引用该源，标题栏和保存状态栏均已接入。
+- `npm run icons:generate` 生成 8 份 PNG、ICO、ICNS；`npm run icons:check` 逐字节检查生成结果通过。ICO 包含 16/20/24/32/40/48/64/96/128/256 共 10 个尺寸，ICNS 可由 Pillow 正常解码。
+- 浅色/深色背景下检查 16～64 像素辨识度，预览位于 `%LOCALAPPDATA%\Temp\opencode\linknest-link-icons.png`。
+- 123 项前端测试、TypeScript、生产及单文件预览构建通过。独立浏览器实际 `file://` 检查中，3 处应用标识均加载成功且来源相同；保存状态栏已使用 LINK，favicon 和界面图片均以 data URI 内联，页面无脚本错误。
+- Windows 安装与卸载图标均在 NSIS 配置中指定 `icons/icon.ico`；窗口/任务栏与托盘沿用同一个 Tauri 默认应用图标。
+
+Windows 正式构建与 NSIS 安装通过，生成 `LinkNest_1.3.1_x64-setup.exe`，约 2.25 MiB；发布版隔离 RPC 验收通过（`ln-17c22b3d`）。安装器生成的 NSIS 脚本中，INSTALLERICON 和 UNINSTALLERICON 均指向同一 `icons/icon.ico`。
+
+使用 Windows 原生图标 API 提取安装后的应用、安装器、卸载器及运行中主窗口的 32 像素图标，在黑/白背景合成后与 LINK ICO 对应尺寸逐像素比较，四者最大误差均为 0。结果保存在 `%LOCALAPPDATA%\Temp\opencode\linknest-131-icons/verification.json`。原生 WebView2 内 4 处应用标识均成功加载、来源相同，标题栏/保存状态栏/favicon 已确认；截图为 `linknest-131-native.png`。
+
+更新前后正式导航字节 SHA-256 保持 `308EDB44371B799FFBF3E960886FE01A15907147843013EFB9FDEA8139C3432F`，清理前备份和自启动注册未变化；偏好与导航同步仍已注册并启用。最新升级备份为 `linknest-pre-131-20261117-020340`，安装记录为 `linknest-131-installed.json`。检查后已正常重启应用并移除临时本机 WebView2 验证参数，应用及全局 CLI 均为 1.3.1。
+
+安装包 SHA-256：`EA55F63704BDECDCBA7B9598AC03335700EC78E025FC5B67493C5E7EC982C9C5`。此次未创建提交、tag 或远端 Release。
+
+## 1.3.0 拖动排序与跨层转移
+
+- 123 项前端测试通过，其中 7 条新增 React 整旅程覆盖分类/分组/网站的双向插入排序、卡片/列表、保存后重挂载、同分类跨组/跨分类移动、多组分类选择及取消、空分类创建分组、整组移动并保留子项、重复 URL 拒绝、搜索/收藏/最近访问/名称排序下转移、批量选择禁拖。
+- TypeScript、Vite 生产与单文件预览构建通过，npm/Tauri/Rust/CLI 版本均为 1.3.0，`git diff --check` 通过。
+- 独立浏览器 session 中实际执行分类/分组/网站拖动、网站转移至分组标签、多组分类目标选择、分组跨分类和左侧展开分组的 drop；网站总数、收藏及父子关系保持正确，拖动结束后提示清除。
+- Windows 原生验收使用 Tauri 完整调试构建、隔离导航/socket/管理器目录，并仅为该临时 WebView2 开启本机 CDP。通过实际界面拖动网站跨组/跨分类、整组跨分类、列表排序；CLI 再读取磁盘核对 43 条网站完整、目的分类/分组正确、收藏保留、顺序已保存。关闭窗口前完成保存，临时应用正常退出。
+- 原生测试夹具位于 `%LOCALAPPDATA%\Temp\opencode\ln-drag-df0713d6`，结果为 `drag-verification.json`；截图位于 `linknest-130-ui`。升级前最新正式导航与完整 CLI 导出保存在 `linknest-pre-130-20261117-001725`。
+
+拖动仅操作现有导航，按当前数据重新解析源/目标 ID。移动与排序使用一次原有 commit/保存，同步仍通过既有 navigation 项；没有修改同步标识或清理标记。HTML5 原生拖动以桌面鼠标操作为验收范围。
+
+Windows 正式打包通过：`npm run build:windows -- -- --locked`，生成 `LinkNest_1.3.0_x64-setup.exe`，约 2.25 MiB。发布版 RPC 验收通过；窗口回归首轮重启位置断言遇到最小化窗口矩形，未修改产品代码，复核全部窗口行为通过（`ln-window-oznocq90`）。
+
+NSIS `/S /UPDATE` 本机更新成功，应用、安装注册与全局 CLI 均为 1.3.0，重复启动仅保留原实例。正式导航 JSON 升级前后 SHA-256 均为 `308EDB44371B799FFBF3E960886FE01A15907147843013EFB9FDEA8139C3432F`，原有 2 分类、2 分组、3 网站完整保留；清理前备份与自启动注册未变化。偏好与导航同步项均已注册，enabled/auto_sync 保持 true。结果记录在 `%LOCALAPPDATA%\Temp\opencode\linknest-130-installed.json`。
+
+安装包 SHA-256：`18A36CA4C66466EBA21243FA2D1A93F116C05FAE70A00321225A362E4A8CA3E9`。此次未创建提交、tag 或远端 Release。
+
+## 1.2.0 批量管理、默认清理与导航同步
+
+| 检查 | 结果 | 范围 |
+| --- | --- | --- |
+| 前端自动化测试 | 116 项通过 | 批量选择与筛选、取消/确认、级联数量、确认期间外部变更、保存失败重试、空白首启、保守迁移、双同步项与部分自动参与 |
+| TypeScript、生产与单文件预览构建 | 通过 | `npm run build`、`npm run build:preview` |
+| Windows 原生 Rust 测试 | 39 项通过 | 存储、迁移与备份、导航图校验、两层 CAS、本机设置保留及双注册回调 |
+| SDK 测试 | Windows / WSL 各 3 项通过 | 私有端点、重注册保留选择、初始版本与导入时间戳；Unix 深路径 socket 回退 |
+| 真实 AF_UNIX 集成 | 3 项通过，包含在 39 项内 | 两配置注册、HTTP GET/PUT、更新/清空完整导航、摘要冲突与 apply 前并发保存、app 级操作作用域、导入时间无回声 |
+| 浏览器实测 | 通过 | 独立 agent-browser session，实际 `file://` 首启为空、两网站删除取消/确认、分类 1/分组 3/网站 6 级联，390×844 无横向溢出；页面无脚本错误 |
+| 浏览器默认内容迁移 | 通过 | 43 个示例中保留 1 个带访问记录的网站及必要祖先，完整 43 条备份与一次性标记正确 |
+| Windows 实际 RPC | 通过 | 隔离应用、导航与管理器目录；CRUD、搜索、CAS、导入导出、级联保护、偏好与双项状态 |
+| Windows 窗口回归 | 通过 | 单实例、Alt+Shift+B、隐藏/显示、最小化恢复、普通边界与最大化重启恢复、静默启动和托盘、屏幕工作区修正 |
+| 原生启动迁移 | 通过 | 使用当前导航的隔离副本：43 条清理为 3 条已访问网站、2 分类与 2 分组；清理前备份字节相同，settings 与正式自启动注册不变 |
+| 版本与格式 | 通过 | npm、Tauri、Rust 与 CLI 均为 1.2.0，Rust fmt 与 `git diff --check` |
+| Windows 正式打包 | 通过 | `npm run build:windows -- -- --locked`，NSIS `LinkNest_1.2.0_x64-setup.exe`，约 2.24 MiB，含独立 CLI |
+| Windows 发布版验收与更新 | 通过 | 发布版完整 RPC/窗口回归；NSIS `/S /UPDATE` 更新后注册版本 1.2.0，应用与全局 CLI 版本正确，重复启动仅保留原实例，窗口标题“我的导航 LinkNest” |
+| 正式数据迁移与同步注册 | 通过 | 43 网站清理为 3 网站、2 分类、2 分组；原始字节完整备份、settings 与自启动保留；真实管理器中的 preferences/navigation 均以“我的导航”注册，enabled/auto_sync 为 true |
+
+同步集成夹具使用真实本机 AF_UNIX 与生产 adapter/SDK，但管理器返回合成状态，只核验注册、回调与操作作用域；不等同于真实 Git/加密远端上传验收。导航作为一个完整同步项按时间选择版本，单项上限为 1 MiB，超限报错而不截断。
+
+全部临时应用同时设置 `LINKNEST_DATA_DIR`、`LINKNEST_SOCKET` 与 `LINKNEST_SYNC_MANAGER_DIR`；隔离应用跳过系统自启动注册。原生 UI 验收必须通过 `npm run tauri -- build --debug --no-bundle -- --locked` 生成嵌入前端的程序，直接 `cargo build` 的开发配置不能替代此结果。
+
+浏览器截图保存在 `%LOCALAPPDATA%\Temp\opencode\linknest-120-ui`。最新升级前原始数据及 CLI 导出保存在 `%LOCALAPPDATA%\Temp\opencode\linknest-pre-120-20261116-221716`；隔离迁移证据为 `ln-migration-929edffc/verification.json`，窗口回归证据目录为 `ln-window-_pd6wbmi`。
+
+正式数据的清理备份为 `%APPDATA%\com.linknest.desktop\navigation.before-default-cleanup.json`。发布版 RPC 证据目录为 `ln-fe2dd6ab`，窗口回归为 `ln-window-9ku1hrcr`，完整本机安装检查结果保存在 `%LOCALAPPDATA%\Temp\opencode\linknest-120-installed.json`。SDK 的同步成功时间可能来自应用级历史记录，不能据此断言新导航项已上传远端；本次未执行跨设备或真实 Git/加密远端验收。
+
+安装包 SHA-256：`B89A41907EACE6A97037C9178591A10835476993E2FD3FBB1419BB4C93D009BF`。此次未创建提交、tag 或远端 Release。
+
+## 1.1.1 窗口行为验收
+
+- 前端 74 项测试、TypeScript 与 Vite 构建通过。
+- Rust 26 项测试通过，新增正常边界保留、负坐标显示器、超出屏幕和工作区尺寸约束三个用例。
+- Windows 实际窗口验收使用临时导航目录和独立 socket，通过 `scripts/verify-window-state.py` 检查重复启动退出新进程并激活已有窗口、自定义大小位置的隐藏和重启恢复、最小化恢复、最大化后最小化再重启的还原边界、关闭到托盘、静默启动和超出屏幕的保存状态。
+- 窗口状态单独保存在 `.window-state.json`，正常边界与最大化标志分开记录；隐藏和退出时使用临时文件原子替换。
+- Windows 的移动和缩放回调读取原生最小化、最大化标志，首次显示普通窗口后再应用保存的最大化状态，以保留正确的还原位置。
+- 最终 Windows 发布构建与 NSIS 安装通过，发布版完整窗口验收通过。安装后确认仅一个应用实例，默认数据目录、窗口状态文件及全局 CLI 正常；原有导航文件哈希未变化（6 个分类、16 个分组、43 个网站）。
+
+复核命令（Windows，执行前先正常退出已运行的 LinkNest）：
+
+```powershell
+npm run tauri -- build --debug --no-bundle -- --locked
+python scripts/verify-window-state.py src-tauri/target/debug/linknest.exe cli/target/release/linknest-cli.exe
+```
 
 ## 1.1.0 已执行
 

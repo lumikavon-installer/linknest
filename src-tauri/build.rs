@@ -10,6 +10,7 @@ fn main() {
             "set_toggle_shortcut",
             "set_toggle_shortcut_paused",
             "quit_app",
+            "hide_main_window",
             "toggle_devtools",
         ]),
     ))

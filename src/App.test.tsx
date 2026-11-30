@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from './App';
-import { createInitialData } from './lib/seed';
+import { createExampleData } from './test/fixtures';
 import type { AppData } from './lib/model';
 import * as platform from './lib/platform';
 
@@ -21,7 +21,7 @@ const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 let stored: AppData;
 
 function fixture(): AppData {
-  const seed = createInitialData();
+  const seed = createExampleData();
   const categoryIds = ['category-work', 'category-dev'];
   const groupIds = ['group-work-frequent', 'group-work-team', 'group-dev-docs'];
   const siteTitles = ['GitHub', 'Notion', '语雀', 'MDN Web Docs'];
@@ -50,6 +50,8 @@ async function openSettings(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
+  localStorage.setItem('linknest:defaults-cleaned:v1', '1');
   stored = fixture();
   vi.mocked(platform.isDesktop).mockReturnValue(false);
   vi.mocked(platform.loadAppData).mockImplementation(async () => clone(stored));
@@ -75,6 +77,141 @@ afterEach(() => {
 });
 
 describe('LinkNest application journeys', () => {
+  it('starts with an empty collection and lets the user create the first category', async () => {
+    const user = userEvent.setup();
+    localStorage.clear();
+    vi.mocked(platform.loadAppData).mockResolvedValueOnce(null);
+    render(<App />);
+    await screen.findByRole('heading', { name: '从第一个分类开始' });
+    expect(screen.queryByRole('button', { name: '打开 GitHub' })).toBeNull();
+    expect(stored.categories).toHaveLength(0);
+    expect(stored.groups).toHaveLength(0);
+    expect(stored.websites).toHaveLength(0);
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: '新建分类' }));
+    const editor = within(screen.getByRole('dialog', { name: '新建分类' }));
+    await user.type(editor.getByLabelText(/分类名称/), '我的资料');
+    await user.click(editor.getByRole('button', { name: '创建分类' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(stored.categories.map(item => item.name)).toEqual(['我的资料']);
+    expect(stored.groups).toHaveLength(1);
+  });
+
+  it('selects only the current website results, supports keyboard checkboxes and clears old selections on navigation', async () => {
+    const user = userEvent.setup();
+    await openApp();
+    await user.click(screen.getByRole('button', { name: '批量选择' }));
+    const github = screen.getByRole('checkbox', { name: '选择 GitHub' });
+    github.focus();
+    await user.keyboard(' ');
+    expect((github as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText('已选 1 项')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '选择 GitHub' }));
+    expect((github as HTMLInputElement).checked).toBe(false);
+    expect(github.closest('article')?.getAttribute('draggable')).toBe('false');
+    expect(platform.openWebsite).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('checkbox', { name: /全选当前结果/ }));
+    expect(screen.getByText('已选 2 项')).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: /取消全选/ }));
+    expect(screen.getByText('已选 0 项')).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: '选择 Notion' }));
+    await user.type(screen.getByRole('textbox', { name: '搜索所有网站' }), 'GitHub');
+    expect(screen.getByText('已选 0 项')).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: /全选当前结果/ }));
+    expect(screen.getByText('已选 1 项')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '清空搜索' }));
+    expect(screen.getByText('已选 0 项')).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: '选择 GitHub' }));
+    await user.click(screen.getByRole('tab', { name: /^协作办公/ }));
+    expect(screen.getByText('已选 0 项')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '退出选择' }));
+    expect(screen.queryByRole('checkbox', { name: /选择/ })).toBeNull();
+  });
+
+  it('confirms filtered bulk website deletion even with single-delete confirmation disabled, and saves once', async () => {
+    const user = userEvent.setup();
+    stored.settings.confirmBeforeDelete = false;
+    await openApp();
+    await user.click(screen.getByRole('button', { name: '列表视图' }));
+    await user.type(screen.getByRole('textbox', { name: '搜索所有网站' }), '团队知识');
+    await user.click(screen.getByRole('button', { name: '批量选择' }));
+    await user.click(screen.getByRole('checkbox', { name: /全选当前结果/ }));
+    const before = clone(stored);
+    vi.mocked(platform.persistAppData).mockClear();
+    await user.click(screen.getByRole('button', { name: '删除所选' }));
+    let confirmation = within(screen.getByRole('dialog', { name: '删除所选 1 个网站？' }));
+    expect(confirmation.getByText(/0 个分类、0 个分组和 1 个网站/)).toBeTruthy();
+    await user.click(confirmation.getByRole('button', { name: '取消' }));
+    expect(stored).toEqual(before);
+    expect(screen.getByText('已选 1 项')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '删除所选' }));
+    confirmation = within(screen.getByRole('dialog'));
+    await user.click(confirmation.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(stored.websites.map(site => site.title)).toEqual(['GitHub', 'Notion', 'MDN Web Docs']));
+    expect(platform.persistAppData).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('已选 0 项')).toBeTruthy();
+  });
+
+  it('preserves bulk deletion in memory after a failed save and retries the deletion', async () => {
+    const user = userEvent.setup();
+    await openApp();
+    await user.click(screen.getByRole('button', { name: '批量选择' }));
+    await user.click(screen.getByRole('checkbox', { name: /全选当前结果/ }));
+    vi.mocked(platform.persistAppData).mockRejectedValueOnce(new Error('磁盘空间不足'));
+    await user.click(screen.getByRole('button', { name: '删除所选' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认删除' }));
+    const banner = await screen.findByRole('alert');
+    expect(stored.websites).toHaveLength(4);
+    expect(screen.queryByRole('checkbox', { name: '选择 GitHub' })).toBeNull();
+    await user.click(within(banner).getByRole('button', { name: '重试保存' }));
+    await waitFor(() => expect(stored.websites.map(site => site.title)).toEqual(['语雀', 'MDN Web Docs']));
+    expect(platform.persistAppData).toHaveBeenCalledTimes(2);
+  });
+
+  it('bulk manages categories with accurate cascade counts, scoped selection and cancellable confirmation', async () => {
+    const user = userEvent.setup();
+    await openApp();
+    await user.click(screen.getByRole('button', { name: '批量管理' }));
+    let manager = within(screen.getByRole('dialog', { name: '批量管理' }));
+    await user.click(manager.getByRole('checkbox', { name: '选择 开发技术' }));
+    await user.type(manager.getByRole('textbox', { name: '筛选管理内容' }), '工作台');
+    expect(manager.getByText('已选 0 项')).toBeTruthy();
+    await user.click(manager.getByRole('checkbox', { name: /全选当前结果/ }));
+    await user.click(manager.getByRole('button', { name: '删除所选' }));
+    let confirmation = within(screen.getByRole('dialog', { name: '确认批量删除' }));
+    expect(confirmation.getByText(/1 个分类、2 个分组和 3 个网站/)).toBeTruthy();
+    await user.click(confirmation.getByRole('button', { name: '取消' }));
+    manager = within(screen.getByRole('dialog', { name: '批量管理' }));
+    expect(manager.getByText('已选 1 项')).toBeTruthy();
+    await user.click(manager.getByRole('button', { name: '删除所选' }));
+    confirmation = within(screen.getByRole('dialog', { name: '确认批量删除' }));
+    await user.click(confirmation.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(stored.categories.map(item => item.id)).toEqual(['category-dev']));
+    expect(stored.groups.map(item => item.id)).toEqual(['group-dev-docs']);
+    expect(stored.websites.map(item => item.title)).toEqual(['MDN Web Docs']);
+    expect(platform.persistAppData).toHaveBeenCalledTimes(1);
+  });
+
+  it('bulk deletes groups with their websites and clears selection when switching manager sections', async () => {
+    const user = userEvent.setup();
+    await openApp();
+    await user.click(screen.getByRole('button', { name: '批量管理' }));
+    const manager = within(screen.getByRole('dialog'));
+    await user.click(manager.getByRole('checkbox', { name: /全选当前结果/ }));
+    await user.click(manager.getByRole('button', { name: /^分组/ }));
+    expect(manager.getByText('已选 0 项')).toBeTruthy();
+    await user.type(manager.getByRole('textbox', { name: '筛选管理内容' }), '工作台');
+    await user.click(manager.getByRole('checkbox', { name: /全选当前结果/ }));
+    expect(manager.getByText('已选 2 项')).toBeTruthy();
+    await user.click(manager.getByRole('button', { name: '删除所选' }));
+    const confirmation = within(screen.getByRole('dialog'));
+    expect(confirmation.getByText(/0 个分类、2 个分组和 3 个网站/)).toBeTruthy();
+    await user.click(confirmation.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(stored.groups.map(item => item.id)).toEqual(['group-dev-docs']));
+    expect(stored.categories).toHaveLength(2);
+    expect(stored.websites.map(item => item.title)).toEqual(['MDN Web Docs']);
+    expect(platform.persistAppData).toHaveBeenCalledTimes(1);
+  });
+
   it('creates the category → group → website hierarchy and restores saved content on reopening', async () => {
     const user = userEvent.setup();
     const app = await openApp();
@@ -179,7 +316,7 @@ describe('LinkNest application journeys', () => {
     app.unmount();
     await openApp();
     expect(screen.getByRole('button', { name: '列表视图' }).getAttribute('aria-pressed')).toBe('true');
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
   });
 
   it('supports keyboard search, clearing the search and opening a focused website editor', async () => {
@@ -257,12 +394,12 @@ describe('LinkNest application journeys', () => {
     expect(document.activeElement).toBe(settings.getByRole('tab', { name: '启动与托盘' }));
     expect(settings.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe('settings-tab-startup');
     await user.keyboard('{End}');
-    expect(settings.getByRole('tab', { name: '偏好同步' }).getAttribute('aria-selected')).toBe('true');
+    expect(settings.getByRole('tab', { name: '数据同步' }).getAttribute('aria-selected')).toBe('true');
     expect(settings.getByText(/浏览器预览不连接同步管理器/)).toBeTruthy();
     await user.keyboard('{ArrowRight}');
     expect(document.activeElement).toBe(appearance);
     await user.keyboard('{ArrowLeft}');
-    expect(document.activeElement).toBe(settings.getByRole('tab', { name: '偏好同步' }));
+    expect(document.activeElement).toBe(settings.getByRole('tab', { name: '数据同步' }));
     await user.keyboard('{Home}');
     expect(document.activeElement).toBe(appearance);
     await user.click(settings.getByRole('tab', { name: '快捷键' }));
