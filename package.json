@@ -14,6 +14,7 @@
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build",
     "build:windows": "tauri build --bundles nsis",
+    "build:macos:pkg": "sh scripts/build-macos-pkg.sh",
     "build:preview": "vite build --config vite.preview.config.ts",
     "build:cli": "node scripts/build-cli.mjs",
     "version:check": "node scripts/version.mjs --check",

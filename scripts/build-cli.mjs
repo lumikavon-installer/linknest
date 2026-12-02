@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +20,7 @@ const host = /^host: (.+)$/m.exec(rust.stdout)?.[1];
 const target = process.env.TAURI_ENV_TARGET_TRIPLE || host;
 if (!target || target.includes("universal")) throw new Error("Build the CLI for a concrete Rust target.");
 const args = ["build", "--manifest-path", "cli/Cargo.toml", "--locked"];
+if (target.endsWith("-msvc")) args.push("--config", "cli/.cargo/config.toml");
 if (!debug) args.push("--release");
 if (target !== host) args.push("--target", target);
 run(args);
@@ -30,16 +31,7 @@ const binaries = join(root, "src-tauri", "binaries");
 const resources = join(root, "src-tauri", "resources");
 const destination = target.includes("windows")
   ? join(resources, "linknest-cli.bin")
-  : join(binaries, `linknest-cli-${target}${suffix}`);
+  : join(binaries, target.includes("linux") ? "linknest-cli" : `linknest-cli-${target}`);
 mkdirSync(dirname(destination), { recursive: true });
 copyFileSync(binary, destination);
-const linuxBundleBinary = resolve(root, "src-tauri/target/release/linknest-cli");
-if (target.includes("windows")) {
-  rmSync(join(binaries, `linknest-cli-${target}${suffix}`), { force: true });
-  rmSync(resolve(root, "src-tauri/resources/linknest-cli.exe"), { force: true });
-  rmSync(`${linuxBundleBinary}.exe`, { force: true });
-} else if (target.includes("linux")) {
-  mkdirSync(dirname(linuxBundleBinary), { recursive: true });
-  copyFileSync(binary, linuxBundleBinary);
-}
 console.log(`CLI ready: ${destination}`);

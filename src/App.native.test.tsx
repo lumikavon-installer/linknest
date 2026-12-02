@@ -14,6 +14,7 @@ import { createExampleData } from "./test/fixtures";
 
 const native = vi.hoisted(() => ({
   invoke: vi.fn(),
+  title: vi.fn(),
   events: new Map<string, Set<() => void>>(),
   failSave: false,
 }));
@@ -31,6 +32,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
+    title: native.title,
     isMaximized: async () => false,
     onResized: async () => () => {},
     onCloseRequested: async () => () => {},
@@ -51,6 +53,7 @@ let revision = 0;
 const copy = <T,>(value: T): T => structuredClone(value);
 beforeEach(() => {
   native.invoke.mockReset();
+  native.title.mockResolvedValue("我的导航 LinkNest");
   native.events.clear();
   native.failSave = false;
   const seed = createExampleData();
@@ -141,6 +144,17 @@ async function externalChange(
     native.events.get(event)?.forEach((listener) => listener());
   });
 }
+
+it.each(["我的导航", "LinkNest"])(
+  "displays the native window title %s",
+  async (title) => {
+    native.title.mockResolvedValue(title);
+    const { container } = render(<App />);
+    await waitFor(() =>
+      expect(container.querySelector(".titlebar-title")?.textContent).toBe(title),
+    );
+  },
+);
 
 it("merges CLI changes into an unsaved live draft and retries without restoring a deleted row", async () => {
   const user = userEvent.setup();

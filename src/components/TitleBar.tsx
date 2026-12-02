@@ -10,6 +10,7 @@ import { BrandMark } from "./Icons";
  * the buttons call the window API directly.
  */
 export function TitleBar() {
+  const [title, setTitle] = useState("我的导航 LinkNest");
   const [maximized, setMaximized] = useState(false);
   const [devtoolsOpen, setDevtoolsOpen] = useState(false);
   const desktop = isDesktop();
@@ -22,6 +23,12 @@ export function TitleBar() {
     const win = getCurrentWindow();
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    void win.title().then(
+      (value) => {
+        if (!disposed) setTitle(value);
+      },
+      () => {},
+    );
     const sync = () => {
       void win.isMaximized().then((value) => {
         if (!disposed) setMaximized(value);
@@ -54,7 +61,7 @@ export function TitleBar() {
     >
       <div className="titlebar-brand" data-tauri-drag-region>
         <BrandMark size={24} />
-        <span className="titlebar-title">我的导航 LinkNest</span>
+        <span className="titlebar-title">{title}</span>
         {devBuild && <span className="titlebar-dev">DEV</span>}
       </div>
       <div className="titlebar-drag" data-tauri-drag-region />

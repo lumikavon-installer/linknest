@@ -4,14 +4,25 @@
 
 ## 构建与安装
 
-桌面开发启动和正式打包会自动编译并附带 CLI。单独构建或安装到 Cargo 的命令目录：
+桌面开发启动和正式打包会自动编译 CLI。系统安装包会把 CLI 放进系统命令目录，安装完成后即可在终端使用。
+
+| 系统安装包 | CLI 路径 |
+| --- | --- |
+| Windows NSIS | `%WINDIR%\System32\linknest-cli.exe` |
+| Linux DEB | `/usr/local/bin/linknest-cli` |
+| macOS PKG | `/usr/local/bin/linknest-cli` |
+
+Windows 安装器和 Linux 包在卸载时移除各自安装的全局 CLI。macOS `.app` 内的 CLI 位于 `Contents/MacOS/linknest-cli`，Linux `.AppImage` 解包后可在 `squashfs-root/usr/bin/linknest-cli` 找到 CLI。
+
+也可以单独构建，或安装到 Cargo 的命令目录。
 
 ```sh
 npm run build:cli
-cargo install --path cli --locked
+cd cli
+cargo install --path . --locked
 ```
 
-构建产物为 `cli/target/release/linknest-cli`，Windows 为 `linknest-cli.exe`。CLI 作为独立 crate 构建，不编译 GUI 依赖；Windows 安装包同时将它放在应用安装目录。`cargo install` 将 CLI 安装到 Cargo 的 bin 目录，可通过 PATH 调用。CLI 保持控制台程序，不设置 Windows GUI subsystem。
+构建产物为 `cli/target/release/linknest-cli`，Windows 为 `cli/target/release/linknest-cli.exe`。CLI 是独立 Rust crate。`cargo install` 将 CLI 安装到 Cargo 的 bin 目录。Windows 安装包也会在应用安装目录保留 CLI 副本。
 
 先启动 LinkNest，然后执行：
 

@@ -3,8 +3,15 @@
   "bundle": {
     "targets": ["deb", "appimage"],
     "linux": {
-      "deb": { "files": { "/usr/local/bin/linknest-cli": "target/release/linknest-cli" } },
-      "rpm": { "files": { "/usr/local/bin/linknest-cli": "target/release/linknest-cli" } }
+      "deb": {
+        "desktopTemplate": "linux/linknest.desktop",
+        "files": { "/usr/local/bin/linknest-cli": "binaries/linknest-cli" }
+      },
+      "rpm": {
+        "desktopTemplate": "linux/linknest.desktop",
+        "files": { "/usr/local/bin/linknest-cli": "binaries/linknest-cli" }
+      },
+      "appimage": { "files": { "/usr/bin/linknest-cli": "binaries/linknest-cli" } }
     }
   }
 }

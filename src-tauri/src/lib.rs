@@ -374,6 +374,22 @@ pub fn run() {
         ))
         .manage(StorageState::default())
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                let language = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| {
+                        std::fs::read_to_string(exe.with_file_name("install-language.txt")).ok()
+                    });
+                let title = match language.as_deref() {
+                    Some("zh-CN") => Some("我的导航"),
+                    Some("en") => Some("LinkNest"),
+                    _ => None,
+                };
+                if let Some(title) = title {
+                    window.set_title(title)?;
+                }
+            }
             let handle = app.handle().clone();
             {
                 let state = handle.state::<StorageState>();

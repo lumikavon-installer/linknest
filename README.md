@@ -12,7 +12,7 @@
 
 预览与桌面应用使用同一套 React 界面和数据模型。预览把数据保存在当前浏览器；Tauri 版把数据保存在本机应用数据目录。两者通过 JSON 导出、导入迁移，数据不会自动共享。部分浏览器或隐私模式可能限制本地 HTML 的存储；遇到提示时，可以运行 `npm run dev` 使用本机网页地址。
 
-当前源码版本 **1.3.1**。源码和已发布版本位于 [lumikavon/linknest](https://github.com/lumikavon/linknest)（私有仓库，需要访问权限）。桌面安装包附带 `linknest-cli`；各平台安装包和独立 CLI 由版本 tag 触发 GitHub Actions 构建发布。
+当前源码版本 **1.3.1**。桌面安装包附带 `linknest-cli`。各平台安装包和独立 CLI 由版本 tag 触发 GitHub Actions 构建发布。源码和已发布版本位于私有仓库，需有访问权限。[lumikavon/linknest](https://github.com/lumikavon/linknest)
 
 ## 功能
 
@@ -82,7 +82,7 @@ npm run build:windows
 
 或者双击 `build-windows.cmd`。构建成功后查看 `src-tauri/target/release/bundle/nsis/`。首次编译需要联网下载 npm/Cargo 依赖和打包工具。安装包未配置代码签名。
 
-开发启动和正式打包都会先编译独立 CLI，并将其作为安装包附带程序。只编译 CLI 可执行 `npm run build:cli`；源产物位于 `cli/target/release/`。CLI 查询和修改均通过正在运行的 LinkNest 处理，详情见 [CLI 使用说明](docs/CLI.md)。
+安装时选择 English 或简体中文，开始菜单和已创建的桌面快捷方式分别显示为 `LinkNest` 或 `我的导航`。安装器需要管理员权限，并将 `linknest-cli.exe` 安装到 `%WINDIR%\System32`，安装后可直接在终端运行 `linknest-cli --help`。CLI 通过正在运行的 LinkNest 查询和修改数据。 [CLI 使用说明](docs/CLI.md)
 
 ### macOS / Linux
 
@@ -94,7 +94,7 @@ npm run desktop:dev
 npm run desktop:build
 ```
 
-macOS 配置生成 `.app/.dmg`；Linux 配置生成 `.deb/.AppImage`。本项目未验证跨系统编译。
+macOS 构建生成 `.app` 和 `.dmg`。构建后运行 `npm run build:macos:pkg` 可生成系统安装包，安装应用并写入 `/usr/local/bin/linknest-cli`。Linux 使用 `.deb` 安装桌面应用和全局 CLI，应用菜单名称随桌面语言显示为 `LinkNest` 或 `我的导航`。`.AppImage` 和拖放安装的 `.app` 可携带 CLI 便携使用。
 
 ### 只开发网页界面
 
@@ -125,7 +125,7 @@ git tag -a v1.2.0 -m "LinkNest 1.2.0"
 git push --atomic origin main v1.2.0
 ```
 
-版本脚本同时更新 npm、Tauri、桌面 Rust crate、CLI crate 和锁文件。`CI` 在主分支提交和 PR 上验证；`Release` 在 `v*` tag 上重新验证，再构建 Windows NSIS、Linux DEB/AppImage、macOS APP/DMG，并发布安装包及独立 CLI。tag 必须与源码版本一致；不要移动已发布 tag。
+版本脚本同时更新 npm、Tauri、桌面 Rust crate、CLI crate 和锁文件。`CI` 在主分支提交和 PR 上验证。`Release` 在 `v*` tag 上重新验证并发布 Windows NSIS、Linux DEB/AppImage、macOS APP/DMG/PKG 和独立 CLI。tag 必须与源码版本一致，已发布 tag 应保留在原提交。
 
 偏好同步 SDK 的生产源码及 MIT 许可证包含在 `vendor/ai-config-sync/`，远端构建不依赖本机相邻的 AI Config Manager 目录。应用启动会探测本机管理器并尝试注册或更新回调；管理器离线时应用仍可正常使用，并在管理器恢复后重试。
 
