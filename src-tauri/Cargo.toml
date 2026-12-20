@@ -1,6 +1,6 @@
 [package]
 name = "linknest"
-version = "1.3.2"
+version = "1.3.3"
 description = "我的导航 LinkNest：本地网站导航与收藏工具"
 authors = ["LinkNest"]
 edition = "2021"
